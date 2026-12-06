@@ -18,7 +18,7 @@ It runs from R or as a point-and-click **web app**.
 # from a local copy
 install.packages("path/to/ancestree", repos = NULL, type = "source")
 # or, once on GitHub
-remotes::install_github("<your-github-user>/ancestree")
+remotes::install_github("Aaminvh/ancestree")
 ```
 
 ## Use in R
