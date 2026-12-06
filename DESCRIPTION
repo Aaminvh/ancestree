@@ -1,0 +1,34 @@
+Package: ancestree
+Title: Backward Citation Searching ('Ancestry' / 'Snowballing') for Systematic Reviews
+Version: 0.1.0
+Authors@R: person("Amin", "YourSurname", email = "your.email@example.com",
+    role = c("aut", "cre"))
+Description: Takes a list of articles (DOIs, titles, author + title, or full
+    free-text citations, typed in or read from CSV, Excel, text or RIS files
+    exported from 'EndNote'), identifies each one in 'OpenAlex' and 'Crossref',
+    and retrieves the reference list of every article. References are
+    de-duplicated across articles, counted (how many of your articles cite
+    each one), flagged when they are already in your list, and exported to
+    Excel and to 'EndNote' (RIS and tagged .enw formats). A 'Shiny' web
+    application lets non-R users run the whole workflow in a browser.
+    Designed for the "reference list checking" step of systematic,
+    scoping and mapping reviews.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.2
+Depends: R (>= 4.1.0)
+Imports:
+    httr2 (>= 1.0.0),
+    jsonlite,
+    writexl,
+    utils,
+    stats,
+    tools
+Suggests:
+    shiny (>= 1.7.0),
+    bslib (>= 0.5.0),
+    DT,
+    readxl,
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
