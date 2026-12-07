@@ -29,6 +29,8 @@ blank_to_na <- function(x) {
 #' @export
 normalise_doi <- function(x) {
   x <- trimws(tolower(as.character(x)))
+  enc <- !is.na(x) & grepl("%[0-9a-f]{2}", x)          # Crossref sometimes URL-encodes
+  x[enc] <- vapply(x[enc], utils::URLdecode, character(1), USE.NAMES = FALSE)
   x <- sub("^(https?://)?(dx\\.)?doi\\.org/", "", x)
   x <- sub("^doi:\\s*", "", x)
   x <- sub("[\\.,;\\s]+$", "", x, perl = TRUE)
@@ -49,7 +51,8 @@ extract_doi <- function(x) {
 # Lower-case, ASCII-ish, punctuation-free version of a title for matching
 norm_text <- function(x) {
   x <- as.character(x)
-  x <- iconv(x, to = "ASCII//TRANSLIT", sub = "")
+  x <- gsub("[‐-―−]", "-", x)          # unicode dashes
+  x <- iconv(x, to = "ASCII//TRANSLIT", sub = " ")
   x <- tolower(gsub("<[^>]+>", " ", x))
   x <- gsub("[^a-z0-9 ]+", " ", x)
   trimws(gsub("\\s+", " ", x))
@@ -67,7 +70,7 @@ title_similarity <- function(a, b) {
 title_coverage <- function(citation, title) {
   tw <- strsplit(norm_text(title), " ", fixed = TRUE)[[1]]
   tw <- tw[nchar(tw) > 2]
-  if (!length(tw)) return(0)
+  if (length(tw) < 3) return(0)          # too short to match safely
   cw <- strsplit(norm_text(citation), " ", fixed = TRUE)[[1]]
   mean(tw %in% cw)
 }

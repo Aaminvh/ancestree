@@ -50,7 +50,12 @@ ancestree_app <- function() {
       bslib::accordion(open = FALSE, bslib::accordion_panel(
         "Advanced options",
         shiny::sliderInput("min_score", "Minimum title match score", 0.5, 1, 0.8, 0.05),
-        shiny::checkboxInput("crossref", "Also use Crossref reference lists", TRUE),
+        shiny::checkboxGroupInput("sources", "Databases to search",
+          choices = c("OpenAlex" = "openalex", "Crossref" = "crossref",
+                      "Europe PMC" = "europepmc", "Semantic Scholar" = "semanticscholar"),
+          selected = all_sources),
+        shiny::checkboxInput("resolve_unstructured",
+          "Look up DOIs for citations without one (slower, better EndNote records)", FALSE),
         shiny::checkboxInput("drop_seeds", "Remove references already in my list", FALSE),
         shiny::passwordInput("api_key", "OpenAlex API key (optional)")
       )),
@@ -64,6 +69,8 @@ ancestree_app <- function() {
                        showcase = shiny::icon("file-lines")),
       bslib::value_box("Unique references", shiny::textOutput("vb_refs"),
                        showcase = shiny::icon("book")),
+      bslib::value_box("Complete reference lists", shiny::textOutput("vb_complete"),
+                       showcase = shiny::icon("list-check")),
       bslib::value_box("Cited by ≥ 2 articles", shiny::textOutput("vb_multi"),
                        showcase = shiny::icon("link"))
     ),
@@ -117,7 +124,8 @@ ancestree_app <- function() {
         last <- 0
         tryCatch(trace_references(
           seeds, mailto = input$mailto, api_key = if (nzchar(input$api_key)) input$api_key,
-          crossref = input$crossref, min_score = input$min_score, drop_seeds = input$drop_seeds,
+          sources = if (length(input$sources)) input$sources else all_sources,
+          resolve_unstructured = input$resolve_unstructured, min_score = input$min_score, drop_seeds = input$drop_seeds,
           progress = function(v, d) { shiny::incProgress(v - last, detail = d); last <<- v }),
           error = function(e) {
             shiny::showNotification(paste("Error:", conditionMessage(e)), type = "error",
@@ -133,6 +141,10 @@ ancestree_app <- function() {
     output$vb_refs <- shiny::renderText({
       r <- result(); if (is.null(r)) "–" else format(nrow(r$references), big.mark = ",")
     })
+    output$vb_complete <- shiny::renderText({
+      r <- result(); if (is.null(r)) return("–")
+      sprintf("%d / %d", sum(r$seeds$coverage == "complete"), sum(r$seeds$status == "matched"))
+    })
     output$vb_multi <- shiny::renderText({
       r <- result(); if (is.null(r)) "–" else sum(r$references$n_citing_seeds >= 2, na.rm = TRUE)
     })
@@ -145,8 +157,8 @@ ancestree_app <- function() {
     })
     show_seeds <- shiny::reactive({
       r <- result(); shiny::req(r)
-      r$seeds[, c("seed_no", "input", "status", "match_score", "matched_title",
-                  "matched_year", "matched_doi", "n_references")]
+      r$seeds[, c("seed_no", "input", "status", "coverage", "n_references", "expected_refs",
+                  "match_score", "matched_title", "matched_year", "matched_doi")]
     })
 
     if (has_dt) {
@@ -156,7 +168,8 @@ ancestree_app <- function() {
                                      "Journal", "DOI", "Already in list")))
       output$tbl_seeds <- DT::renderDT(DT::formatStyle(
         DT::datatable(show_seeds(), rownames = FALSE, options = opts),
-        "status", color = DT::styleEqual("matched", "#2E7D5B", default = "#B3261E")))
+        c("status", "coverage"), color = DT::styleEqual(c("matched", "complete"),
+                                                         c("#2E7D5B", "#2E7D5B"), default = "#B3261E")))
     } else {
       output$tbl_refs <- shiny::renderTable(utils::head(show_refs(), 200))
       output$tbl_seeds <- shiny::renderTable(show_seeds())
@@ -165,10 +178,14 @@ ancestree_app <- function() {
     output$seed_note <- shiny::renderUI({
       r <- result(); shiny::req(r)
       bad <- sum(r$seeds$status != "matched")
-      if (!bad) return(NULL)
+      inc <- sum(grepl("^(possibly|no reference)", r$seeds$coverage))
+      if (!bad && !inc) return(shiny::div(class = "alert alert-success",
+        "All articles were identified and their reference lists look complete."))
       shiny::div(class = "alert alert-warning",
-                 sprintf("%d article(s) were not confidently identified and their references were not ", bad),
-                 "retrieved. Add the DOI for these rows (or lower the match score) and run again.")
+        if (bad) shiny::p(sprintf("%d article(s) were not confidently identified, so their references ", bad),
+                          "were not retrieved. Add the DOI for these rows (or lower the match score) and run again."),
+        if (inc) shiny::p(sprintf("%d article(s) have an incomplete or missing reference list in the databases ", inc),
+                          "(see the coverage column). Check these reference lists by hand from the PDF."))
     })
 
     stamp <- function(ext) function() paste0("ancestree_references_", format(Sys.Date()), ".", ext)
@@ -192,11 +209,15 @@ app_help_text <- function() {
    author matches, if given); full citations are matched with Crossref's
    bibliographic search. Uncertain matches are **not** used and are listed in
    *Seed articles* so you can fix them.
-2. **Retrieve** each article's reference list from **OpenAlex**, supplemented by the
-   publisher-deposited list in **Crossref** (which also captures books, reports and
-   other grey literature as free-text citations).
-3. **Combine**: duplicates are removed, and each reference shows how many of your
-   articles cite it (*Cited by*) and whether it is already in your list.
+2. **Retrieve** each article's reference list from four open databases: **OpenAlex**,
+   the publisher-deposited list in **Crossref** (which also captures books, reports and
+   other grey literature as citation text), **Europe PMC** and, for lists still
+   incomplete, **Semantic Scholar**.
+3. **Combine**: the lists are merged (by DOI, PubMed ID and fuzzy title matching),
+   duplicates are removed, and each reference shows how many of your articles cite it
+   (*Cited by*), which databases found it, and whether it is already in your list.
+4. **Check completeness**: for each article the number of references found is compared
+   with the reference count reported by the databases (*coverage* column).
 
 ### Importing into EndNote
 *File › Import › File*, choose the `.ris` file with import option

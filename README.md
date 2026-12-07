@@ -6,18 +6,16 @@ Give *ancestree* a list of articles — DOIs, titles, author + title, or full
 citations copied from a reference list — and it will:
 
 1. **identify** each article in OpenAlex / Crossref (with a match score, so uncertain matches are flagged, never silently used);
-2. **retrieve** every article's reference list (OpenAlex, supplemented by the publisher-deposited list in Crossref);
-3. **de-duplicate** references across articles, count how many of your articles cite each one, and flag those already in your list;
-4. **export** to **Excel** and **EndNote** (`.ris` and `.enw`).
+2. **retrieve** every article's reference list from up to four open databases — **OpenAlex**, **Crossref** (publisher-deposited lists), **Europe PMC** and, as a fallback, **Semantic Scholar** — and merge them;
+3. **check completeness**: each article's list is compared with the reference count reported by the databases, so you know which lists are complete and which need checking against the PDF;
+4. **de-duplicate** references across articles and databases (DOI, PMID, then fuzzy title / citation-text matching), count how many of your articles cite each one, and flag those already in your list;
+5. **export** to **Excel** and **EndNote** (`.ris` and `.enw`).
 
 It runs from R or as a point-and-click **web app**.
 
 ## Install
 
 ```r
-# from a local copy
-install.packages("path/to/ancestree", repos = NULL, type = "source")
-# or, once on GitHub
 remotes::install_github("Aaminvh/ancestree")
 ```
 
@@ -34,6 +32,7 @@ res <- trace_references(c(
 ))
 res
 #> Seed articles : 3 (3 identified, 0 to check, 0 not found)
+#> Completeness  : 3 complete, 0 possibly incomplete, 0 without reference data
 #> References    : 136 unique ...
 
 write_all(res, "my_review_backward_search")   # .xlsx + .ris + .enw
@@ -51,10 +50,26 @@ Main outputs:
 | object | content |
 |---|---|
 | `res$references` | one row per unique reference: authors, year, title, journal, volume, issue, pages, DOI, PMID, `n_citing_seeds`, `citing_seeds`, `is_seed` |
-| `res$seeds` | how each input was identified (`status`, `match_method`, `match_score`) and how many references were found |
-| `res$links` | which seed article cites which reference |
+| `res$seeds` | how each input was identified (`status`, `match_method`, `match_score`), references found per database (`n_refs_openalex`, `n_refs_crossref`, ...), `expected_refs`, `n_references` and `coverage` |
+| `res$links` | which seed article cites which reference, and from which database |
+
+Options:
+
+```r
+trace_references(x,
+  sources = c("openalex", "crossref", "europepmc", "semanticscholar"),  # default: all
+  resolve_unstructured = TRUE)   # look up DOIs for citations given only as text (slower)
+```
+
+Check `res$seeds$coverage`: `complete`, `possibly incomplete (x of ~y)`, or
+`no reference list in databases - add from PDF` (some publishers do not deposit
+reference lists anywhere; add those few by hand).
 
 ## Web app
+
+Use it online, no installation needed: **https://aminvahdati.shinyapps.io/ancestree/**
+
+Or run it locally:
 
 ```r
 ancestree::run_app()
@@ -75,10 +90,12 @@ The number of citing seed articles is stored in *Notes*, the seed numbers in *La
 
 ## Notes and limitations
 
-* Data come from the open databases **OpenAlex** and **Crossref**; coverage is excellent for
-  journal articles with DOIs but not perfect. Report the method in your review and spot-check
-  a few reference lists by hand.
+* Data come from open databases (OpenAlex, Crossref, Europe PMC, Semantic Scholar). Combining
+  them recovers almost all references of journal articles with DOIs, but some publishers deposit
+  no reference list at all — the `coverage` column tells you which articles to check by hand.
+  Books, reports and web pages without a DOI are kept as the original citation text.
 * An author name alone cannot identify an article — give at least a title or DOI.
 * Matches below `min_score` (default 0.8) are reported as `check: low score` and their
   references are *not* retrieved; add the DOI and re-run.
-* Optional free OpenAlex API key: `options(ancestree.api_key = "...")` or env var `OPENALEX_API_KEY`.
+* Optional free API keys: OpenAlex `options(ancestree.api_key = "...")` / env var `OPENALEX_API_KEY`;
+  Semantic Scholar `options(ancestree.s2_key = "...")` / env var `S2_API_KEY` (faster fallback lookups).

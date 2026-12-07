@@ -11,7 +11,7 @@ test_that("as_seeds handles vectors and data frames", {
   expect_true(is.na(s$title[1]))
   expect_equal(s$title[2], "Quantifying heterogeneity in a meta-analysis")
 
-  d <- as_seeds(data.frame(Title = c("A study", NA), DOI = c(NA, "10.1/xyz"),
+  d <- as_seeds(data.frame(Title = c("A study", NA), DOI = c(NA, "10.1000/xyz"),
                            Authors = c("Smith J", NA), Year = c("2020", NA)))
   expect_equal(d$year[1], 2020L)
   expect_equal(d$author[1], "Smith J")
@@ -65,4 +65,27 @@ test_that("exports produce valid files", {
   expect_true("%R 10.1/a" %in% e)
   expect_gt(file.size(xl), 1000)
   expect_equal(sum(grepl("^ER", readLines(export_ris(x, ris, include_seeds = FALSE)))), 1)
+})
+
+test_that("URL-encoded DOIs are decoded", {
+  expect_equal(normalise_doi("10.1111%2Fj.1600-0528.1996.tb00811.x"), "10.1111/j.1600-0528.1996.tb00811.x")
+})
+
+test_that("references from different databases are matched", {
+  pool <- ancestree:::empty_refs()[rep(NA_integer_, 3), ]
+  pool$title <- c("Statistical techniques reported in pathology journals during 1983-1985",
+                  "Reporting clinical trials in general surgical journals", NA)
+  pool$year <- c(1987L, 1983L, NA)
+  pool$doi <- c(NA, "10.1/x", NA)
+  pool$unstructured <- c(NA, NA, "Cohen J. Statistical power analysis for the behavioral sciences. 2nd ed. Hillsdale: Erlbaum; 1988.")
+  rec <- ancestree:::empty_refs()[NA_integer_, ]
+  rec$title <- "Statistical techniques reported in pathology journals during 1983‐1985: the need for change"
+  rec$year <- 1987L
+  expect_equal(ancestree:::match_ref(rec, pool), 1L)                 # subtitle + unicode dash
+  rec$title <- "Reporting Clinical Trials in General Surgical Journals"; rec$year <- 1985L
+  expect_equal(ancestree:::match_ref(rec, pool), 2L)                 # year typo
+  rec$title <- "Statistical Power Analysis for the Behavioral Sciences"; rec$year <- 1988L
+  expect_equal(ancestree:::match_ref(rec, pool), 3L)                 # vs citation text
+  rec$title <- "A totally different paper about caries"; rec$year <- 1990L
+  expect_true(is.na(ancestree:::match_ref(rec, pool)))
 })

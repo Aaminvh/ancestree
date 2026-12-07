@@ -1,22 +1,37 @@
 #' Retrieve and combine the reference lists of a set of articles
 #'
 #' This is the main function. It identifies every seed article
-#' ([resolve_seeds()]), downloads its reference list from OpenAlex
-#' (supplemented by the publisher-deposited list in Crossref), removes
-#' duplicates across seeds, and counts how many seeds cite each reference.
+#' ([resolve_seeds()]), downloads its reference list from several open
+#' databases, merges the lists (matching by DOI, PubMed ID, and fuzzy title /
+#' citation text), removes duplicates across seeds, and counts how many seeds
+#' cite each reference. For every seed it also reports how complete the
+#' retrieved list is compared with the reference count the databases report.
+#'
+#' Sources:
+#' * `"openalex"` - linked references with full metadata;
+#' * `"crossref"` - the publisher-deposited list; usually the most complete,
+#'   including books, reports and other items without a DOI (kept as the
+#'   original citation text);
+#' * `"europepmc"` - reference lists of PubMed / PMC articles;
+#' * `"semanticscholar"` - used only for articles the other databases leave
+#'   incomplete; fills gaps for some publishers (slower without a
+#'   free API key, see `options(ancestree.s2_key = "...")`).
 #'
 #' @param x Seeds: a character vector of DOIs/titles/citations, a data frame
 #'   (see [as_seeds()]), or a path to a file (see [read_seeds()]).
-#' @param crossref Also use Crossref reference lists? They often contain
-#'   references OpenAlex could not link (books, reports, grey literature),
-#'   which are returned as unstructured citations.
+#' @param sources Which databases to use (default: all).
+#' @param resolve_unstructured Look up references that have no DOI (e.g.
+#'   given only as citation text) in Crossref to find their DOI and full
+#'   details. Improves de-duplication and EndNote records; slower (about one
+#'   second per such reference).
 #' @param drop_seeds Drop references that are themselves in the seed list?
 #'   (By default they are kept and flagged in column `is_seed`.)
 #' @inheritParams resolve_seeds
 #' @return An object of class `ancestree`: a list with
 #'   * `references` - one row per unique reference;
-#'   * `seeds` - one row per seed article with matching details;
-#'   * `links` - which seed cites which reference.
+#'   * `seeds` - one row per seed article with matching details and
+#'     completeness (`expected_refs`, `n_references`, `coverage`);
+#'   * `links` - which seed cites which reference, and from which source.
 #' @examples
 #' \dontrun{
 #' options(ancestree.mailto = "me@uni.ac.uk")
@@ -27,119 +42,201 @@
 #' }
 #' @export
 trace_references <- function(x, mailto = getOption("ancestree.mailto"),
-                             api_key = default_api_key(), crossref = TRUE,
+                             api_key = default_api_key(), sources = all_sources,
+                             resolve_unstructured = FALSE,
                              min_score = 0.8, drop_seeds = FALSE,
                              progress = if (interactive()) console_progress) {
+  sources <- match.arg(sources, all_sources, several.ok = TRUE)
   seeds <- if (is.character(x) && length(x) == 1 && file.exists(x)) read_seeds(x)
            else if (is.data.frame(x) && "seed_no" %in% names(x)) x
            else as_seeds(x)
   if (!nrow(seeds)) stop("No usable seed articles in the input.", call. = FALSE)
 
   sub_progress <- function(from, to) function(v, d) notify(progress, from + (to - from) * v, d)
-  seeds <- resolve_seeds(seeds, mailto, api_key, min_score, sub_progress(0, 0.35))
+  seeds <- resolve_seeds(seeds, mailto, api_key, min_score, sub_progress(0, 0.2))
+  ok <- seeds$status == "matched"
+  seeds$matched_pmid <- vapply(seeds$work, function(w)
+    if (is.null(w)) NA_character_ else sub("^.*/", "", as_chr1(w$ids$pmid)), character(1))
 
-  # ---- OpenAlex reference lists ----------------------------------------------
-  links <- list()
-  for (i in seq_len(nrow(seeds))) {
-    w <- seeds$work[[i]]
-    if (is.null(w)) next
-    ids <- short_oa_id(unlist(w$referenced_works %||% list()))
-    if (length(ids)) links[[length(links) + 1]] <-
-      data.frame(seed_no = seeds$seed_no[i], key = ids, source = "OpenAlex",
-                 stringsAsFactors = FALSE)
+  refs <- empty_refs()
+  link_seed <- integer(); link_key <- character(); link_src <- character()
+  add_link <- function(s, k, src) {
+    link_seed <<- c(link_seed, s); link_key <<- c(link_key, k); link_src <<- c(link_src, src)
   }
-  links <- do.call(rbind, c(links, list(empty_links())))
-  oa_recs <- oa_works_batch(unique(links$key), "openalex", mailto, api_key,
-                            progress = sub_progress(0.35, 0.75))
-  refs <- records_from_openalex(oa_recs)
-  # IDs missing from the batch were usually merged into another OpenAlex
-  # record; single lookups follow the redirect.
-  lost <- utils::head(setdiff(unique(links$key), refs$key), 300)
-  for (k in seq_along(lost)) {
-    notify(progress, 0.75, sprintf("Recovering merged records (%d of %d)", k, length(lost)))
-    w <- tryCatch(oa_work_by_id(lost[k], mailto, api_key), error = function(e) NULL)
-    if (is.null(w)) next
-    rec <- records_from_openalex(list(w))
-    links$key[links$key == lost[k]] <- rec$key
-    if (!rec$key %in% refs$key) refs <- rbind(refs, rec)
+  counts <- matrix(NA_integer_, nrow(seeds), length(all_sources),
+                   dimnames = list(NULL, all_sources))
+  expected <- rep(NA_integer_, nrow(seeds))
+  upd_expected <- function(i, n) {
+    n <- suppressWarnings(as.integer(n))
+    if (length(n) && !is.na(n)) expected[i] <<- max(expected[i], n, na.rm = TRUE)
   }
-  seeds$n_refs_openalex <- as.integer(table(factor(links$seed_no, levels = seeds$seed_no)))
 
-  # ---- Crossref reference lists ----------------------------------------------
-  seeds$n_refs_crossref <- NA_integer_
-  if (crossref) {
-    cr_rows <- list(); cr_links <- list()
-    todo <- which(!is.na(seeds$matched_doi) & grepl("^matched", seeds$status))
-    for (k in seq_along(todo)) {
-      i <- todo[k]
-      notify(progress, 0.75 + 0.15 * (k - 1) / length(todo),
-             sprintf("Checking Crossref reference list %d of %d", k, length(todo)))
-      cr <- tryCatch(cr_work(seeds$matched_doi[i], mailto), error = function(e) NULL)
-      cr_refs <- cr$reference %||% list()
-      seeds$n_refs_crossref[i] <- length(cr_refs)
-      if (!length(cr_refs)) next
-      recs <- records_from_crossref(cr_refs)
-      have_doi <- !is.na(recs$doi) & recs$doi %in% refs$doi
-      # Unstructured references are only added when OpenAlex had nothing for
-      # this seed, to avoid duplicating references OpenAlex already linked.
-      add <- if (seeds$n_refs_openalex[i] == 0) !have_doi else (!is.na(recs$doi) & !have_doi)
-      if (any(have_doi)) cr_links[[length(cr_links) + 1]] <-
-        data.frame(seed_no = seeds$seed_no[i], key = refs$openalex_id[match(recs$doi[have_doi], refs$doi)],
-                   source = "Crossref", stringsAsFactors = FALSE)
-      if (any(add)) {
-        recs <- recs[add, , drop = FALSE]
-        recs$seed_no <- seeds$seed_no[i]
-        cr_rows[[length(cr_rows) + 1]] <- recs
+  # ---- 1. OpenAlex ------------------------------------------------------------
+  if ("openalex" %in% sources) {
+    for (i in which(ok)) {
+      w <- seeds$work[[i]]
+      if (is.null(w)) next
+      ids <- unique(short_oa_id(unlist(w$referenced_works %||% list())))
+      counts[i, "openalex"] <- length(ids)
+      upd_expected(i, length(ids))
+      for (id in ids) add_link(seeds$seed_no[i], id, "OpenAlex")
+    }
+    refs <- records_from_openalex(
+      oa_works_batch(unique(link_key), "openalex", mailto, api_key,
+                     progress = sub_progress(0.2, 0.4)))
+    # IDs missing from the batch were usually merged into another OpenAlex
+    # record; single lookups follow the redirect.
+    lost <- utils::head(setdiff(unique(link_key), refs$key), 300)
+    for (k in seq_along(lost)) {
+      notify(progress, 0.4, sprintf("Recovering merged records (%d of %d)", k, length(lost)))
+      w <- tryCatch(oa_work_by_id(lost[k], mailto, api_key), error = function(e) NULL)
+      if (is.null(w)) next
+      rec <- records_from_openalex(list(w))
+      link_key[link_key == lost[k]] <- rec$key
+      if (!rec$key %in% refs$key) refs <- rbind(refs, rec)
+    }
+  }
+
+  # ---- 2. Other sources, merged into each seed's list -------------------------
+  extra <- setdiff(sources, "openalex")
+  todo <- which(ok)
+  n_new <- 0; step <- 0; n_steps <- max(1, length(todo) * length(extra))
+  for (i in todo) {
+    s_no <- seeds$seed_no[i]
+    for (src in extra) {
+      step <- step + 1
+      # Semantic Scholar is noisier (other editions, parsing fragments), so it
+      # is only used when the other databases leave the list incomplete.
+      if (src == "semanticscholar" && !is.na(expected[i]) && expected[i] > 0 &&
+          length(unique(link_key[link_seed == s_no])) >= 0.95 * expected[i]) next
+      notify(progress, 0.4 + 0.35 * step / n_steps,
+             sprintf("%s: reference list of article %d", source_label[[src]], s_no))
+      got <- tryCatch(fetch_source(src, seeds$matched_doi[i], seeds$matched_pmid[i], mailto),
+                      error = function(e) NULL)
+      if (is.null(got)) next
+      recs <- got$recs
+      counts[i, src] <- nrow(recs)
+      upd_expected(i, got$expected); upd_expected(i, nrow(recs))
+      seed_keys <- unique(link_key[link_seed == s_no])
+      for (j in seq_len(nrow(recs))) {
+        rec <- recs[j, ]
+        pool <- which(refs$key %in% seed_keys)
+        k <- match_ref(rec, refs[pool, , drop = FALSE])
+        g <- if (!is.na(k)) pool[k] else {
+          d <- if (!is.na(rec$doi)) match(rec$doi, refs$doi) else NA
+          if (is.na(d) && !is.na(rec$pmid)) d <- match(rec$pmid, refs$pmid)
+          d
+        }
+        if (is.na(g)) {
+          n_new <- n_new + 1
+          rec$key <- if (!is.na(rec$doi)) paste0("doi:", rec$doi)
+                     else if (!is.na(rec$pmid)) paste0("pmid:", rec$pmid)
+                     else paste0("x", n_new)
+          refs <- rbind(refs, rec)
+          g <- nrow(refs)
+        } else {
+          refs[g, ] <- fill_missing(refs[g, ], rec)
+        }
+        add_link(s_no, refs$key[g], source_label[[src]])
+        seed_keys <- c(seed_keys, refs$key[g])
       }
     }
-    if (length(cr_rows)) {
-      extra <- do.call(rbind, cr_rows)
-      # Enrich Crossref references that have a DOI with full OpenAlex metadata
-      enrich <- records_from_openalex(
-        oa_works_batch(unique(extra$doi), "doi", mailto, api_key,
-                       progress = sub_progress(0.9, 0.97)))
-      hit <- match(extra$doi, enrich$doi)
-      extra_keys <- ifelse(!is.na(hit), enrich$openalex_id[hit],
-                    ifelse(!is.na(extra$doi), paste0("doi:", extra$doi),
-                           paste0("cr:", extra$seed_no, ":", seq_len(nrow(extra)))))
-      cr_links[[length(cr_links) + 1]] <-
-        data.frame(seed_no = extra$seed_no, key = extra_keys, source = "Crossref",
-                   stringsAsFactors = FALSE)
-      new_oa <- enrich[!enrich$openalex_id %in% refs$openalex_id, , drop = FALSE]
-      unmatched <- extra[is.na(hit), setdiff(names(extra), "seed_no"), drop = FALSE]
-      unmatched$key <- extra_keys[is.na(hit)]
-      refs <- rbind(refs, new_oa, unmatched[!duplicated(unmatched$key), names(refs), drop = FALSE])
-    }
-    links <- rbind(links, do.call(rbind, c(cr_links, list(empty_links()))))
   }
-  notify(progress, 0.98, "Combining and de-duplicating")
-  links <- links[!duplicated(links[, c("seed_no", "key")]), , drop = FALSE]
+  links <- data.frame(seed_no = link_seed, key = link_key, source = link_src,
+                      stringsAsFactors = FALSE)
+
+  # ---- 3. Optional DOI lookup for citation-only references ---------------------
+  if (resolve_unstructured) {
+    idx <- which(is.na(refs$doi) & is.na(refs$openalex_id) & is.na(refs$pmid))
+    if (length(idx)) {
+      found <- resolve_unstructured_dois(refs[idx, ], mailto, sub_progress(0.75, 0.88))
+      refs$doi[idx] <- found
+    }
+  }
+
+  # ---- 4. Upgrade non-OpenAlex references to full OpenAlex records ------------
+  notify(progress, 0.88, "Completing reference details")
+  for (field in c("doi", "pmid")) {
+    idx <- which(is.na(refs$openalex_id) & !is.na(refs[[field]]))
+    if (!length(idx)) next
+    en <- records_from_openalex(oa_works_batch(refs[[field]][idx], field, mailto, api_key))
+    if (!nrow(en)) next
+    for (g in idx) {
+      h <- match(refs[[field]][g], en[[field]])
+      if (is.na(h)) next
+      old <- refs$key[g]; new <- en$key[h]
+      links$key[links$key == old] <- new
+      if (new %in% refs$key) { refs$key[g] <- NA_character_; next }
+      keep_u <- refs$unstructured[g]
+      refs[g, ] <- en[h, ]
+      if (!is.na(keep_u)) refs$unstructured[g] <- keep_u
+    }
+    refs <- refs[!is.na(refs$key), , drop = FALSE]
+  }
+  # DOIs that OpenAlex does not know: take details from Crossref
+  idx <- which(is.na(refs$openalex_id) & !is.na(refs$doi) & is.na(refs$title))
+  if (length(idx)) {
+    cw <- records_from_crossref_works(cr_works_batch(refs$doi[idx], mailto))
+    for (g in idx) {
+      h <- match(refs$doi[g], cw$doi)
+      if (!is.na(h)) refs[g, ] <- fill_missing(refs[g, ], cw[h, ])
+    }
+  }
+
+  # ---- 5. De-duplicate across seeds (non-OpenAlex records) -------------------
+  notify(progress, 0.93, "Combining and de-duplicating")
+  cand <- which(is.na(refs$openalex_id))
+  dead <- rep(FALSE, nrow(refs))
+  for (g in cand) {
+    pool <- which(!dead & seq_len(nrow(refs)) != g)
+    k <- match_ref(refs[g, ], refs[pool, , drop = FALSE])
+    if (is.na(k)) next
+    t <- pool[k]
+    refs[t, ] <- fill_missing(refs[t, ], refs[g, ])
+    links$key[links$key == refs$key[g]] <- refs$key[t]
+    dead[g] <- TRUE
+  }
+  refs <- refs[!dead, , drop = FALSE]
+  links <- links[!duplicated(links[, c("seed_no", "key", "source")]), , drop = FALSE]
   refs <- refs[!duplicated(refs$key), , drop = FALSE]
 
-  # Keep references OpenAlex could not return as placeholder rows
+  # Keep references whose metadata could not be retrieved as placeholder rows
   missing <- setdiff(links$key, refs$key)
   if (length(missing)) {
     ph <- empty_refs()[rep(NA_integer_, length(missing)), ]
     ph$key <- missing
     ph$openalex_id <- ifelse(grepl("^W\\d+$", missing), missing, NA_character_)
-    ph$source <- "OpenAlex (metadata unavailable)"
+    ph$unstructured <- paste0("[metadata unavailable: ", missing, "]")
     refs <- rbind(refs, ph)
   }
 
-  # ---- Counts, seed flags, ordering ------------------------------------------
+  # ---- 6. Counts, seed flags, completeness, ordering -------------------------
   cnt <- tapply(links$seed_no, links$key, function(v) length(unique(v)))
   who <- tapply(links$seed_no, links$key, function(v) paste(sort(unique(v)), collapse = "; "))
+  src <- tapply(links$source, links$key, function(v) paste(unique(v), collapse = "; "))
   refs$n_citing_seeds <- as.integer(cnt[refs$key])
   refs$citing_seeds <- as.character(who[refs$key])
+  refs$source <- as.character(src[refs$key])
   refs$is_seed <- (!is.na(refs$openalex_id) & refs$openalex_id %in% seeds$openalex_id) |
                   (!is.na(refs$doi) & refs$doi %in% stats::na.omit(c(seeds$matched_doi, seeds$doi)))
   if (drop_seeds) refs <- refs[!refs$is_seed, , drop = FALSE]
   refs <- refs[order(-refs$n_citing_seeds, refs$first_author, refs$year, na.last = TRUE), ]
   refs$ref_no <- seq_len(nrow(refs))
+
+  per_seed <- unique(links[, c("seed_no", "key")])
+  seeds$n_references <- as.integer(table(factor(per_seed$seed_no, levels = seeds$seed_no)))
+  for (s in all_sources) seeds[[paste0("n_refs_", s)]] <- counts[, s]
+  seeds$expected_refs <- expected
+  seeds$coverage <- ifelse(
+    !ok, "not searched (article not identified)",
+    ifelse(is.na(expected) | expected == 0,
+           "no reference list in databases - add from PDF",
+           ifelse(seeds$n_references >= 0.95 * expected, "complete",
+                  sprintf("possibly incomplete (%d of ~%d)", seeds$n_references, expected))))
+
   links$ref_no <- refs$ref_no[match(links$key, refs$key)]
   links <- links[!is.na(links$ref_no), c("seed_no", "ref_no", "source")]
   links <- links[order(links$seed_no, links$ref_no), ]
-  seeds$n_references <- as.integer(table(factor(links$seed_no, levels = seeds$seed_no)))
 
   rownames(refs) <- rownames(links) <- rownames(seeds) <- NULL
   notify(progress, 1, "Done")
@@ -149,17 +246,30 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
             class = "ancestree")
 }
 
+# Fill empty fields of record `a` from record `b` (same work); if `a` is only
+# a citation string and `b` is structured, take b's details.
+fill_missing <- function(a, b) {
+  for (f in setdiff(names(a), c("key", "source", "openalex_id"))) {
+    if (is.na(a[[f]]) && !is.na(b[[f]])) a[[f]] <- b[[f]]
+  }
+  if (is.na(a$openalex_id) && !is.na(b$openalex_id)) a$openalex_id <- b$openalex_id
+  a
+}
+
 #' @export
 print.ancestree <- function(x, ...) {
-  s <- x$seeds
+  s <- x$seeds; r <- x$references
   cat("<ancestree> backward citation search\n")
   cat(sprintf("  Seed articles : %d (%d identified, %d to check, %d not found)\n",
               nrow(s), sum(s$status == "matched", na.rm = TRUE),
               sum(grepl("^check", s$status)), sum(!grepl("^(matched|check)", s$status))))
-  cat(sprintf("  References    : %d unique (%d links), %d with DOI, %d unstructured\n",
-              nrow(x$references), nrow(x$links), sum(!is.na(x$references$doi)),
-              sum(x$references$source == "Crossref (unstructured)", na.rm = TRUE)))
-  cat(sprintf("  Already seeds : %d\n", sum(x$references$is_seed, na.rm = TRUE)))
+  cat(sprintf("  Completeness  : %d complete, %d possibly incomplete, %d without reference data\n",
+              sum(s$coverage == "complete"), sum(grepl("^possibly", s$coverage)),
+              sum(grepl("^no reference", s$coverage))))
+  cat(sprintf("  References    : %d unique (%d links), %d with DOI, %d citation text only\n",
+              nrow(r), nrow(unique(x$links[, c("seed_no", "ref_no")])), sum(!is.na(r$doi)),
+              sum(is.na(r$title) & !is.na(r$unstructured))))
+  cat(sprintf("  Already seeds : %d\n", sum(r$is_seed, na.rm = TRUE)))
   cat("Use write_all(x, \"file_stem\") to export Excel + EndNote files.\n")
   invisible(x)
 }
@@ -212,17 +322,25 @@ records_from_crossref <- function(refs) {
     doi <- normalise_doi(as_chr1(r$DOI))
     title <- as_chr1(r$`article-title` %||% r$`volume-title` %||% r$`series-title`)
     unstr <- as_chr1(r$unstructured)
+    if (is.na(doi) && is.na(title) && is.na(unstr)) {
+      # structured but untitled deposit: "Author (Year) Journal Vol:Page"
+      parts <- c(as_chr1(r$author), if (!is.null(r$year)) paste0("(", as_chr1(r$year), ")"),
+                 as_chr1(r$`journal-title`),
+                 paste(stats::na.omit(c(as_chr1(r$volume), as_chr1(r$`first-page`))), collapse = ":"))
+      parts <- parts[!is.na(parts) & nzchar(parts)]
+      if (length(parts) < 2) return(NULL)
+      unstr <- paste(parts, collapse = " ")
+    }
     au <- as_chr1(r$author)
     data.frame(
       key = NA_character_, openalex_id = NA_character_, doi = doi, pmid = NA_character_,
       title = title, authors = au, first_author = au,
-      year = suppressWarnings(as.integer(substr(as_chr1(r$year), 1, 4))),
+      year = suppressWarnings(as.integer(substr(gsub("[^0-9]", "", as_chr1(r$year)), 1, 4))),
       journal = as_chr1(r$`journal-title`), volume = as_chr1(r$volume),
       issue = as_chr1(r$issue), pages = as_chr1(r$`first-page`),
       type = if (!is.null(r$`journal-title`)) "article" else if (!is.null(r$`volume-title`)) "book" else NA_character_,
-      unstructured = unstr,
-      source = if (is.na(doi) && is.na(title)) "Crossref (unstructured)" else "Crossref",
-      stringsAsFactors = FALSE)
+      unstructured = unstr, source = "Crossref", stringsAsFactors = FALSE)
   })
-  do.call(rbind, rows)
+  rows <- rows[!vapply(rows, is.null, logical(1))]
+  if (!length(rows)) empty_refs() else do.call(rbind, rows)
 }
