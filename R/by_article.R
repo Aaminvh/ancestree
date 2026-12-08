@@ -46,7 +46,9 @@ references_by_article <- function(x, seeds = NULL) {
                         citation = rep(NA_character_, length(rest)), stringsAsFactors = FALSE)
     d <- rbind(numbered, unnum)
     r <- refs[match(d$ref_no, refs$ref_no), , drop = FALSE]
-    d <- data.frame(seed_no = rep(sn, nrow(d)), d, r[, cols], found_in = r$source,
+    d <- data.frame(seed_no = rep(sn, nrow(d)), d, r[, cols], unstructured = r$unstructured,
+                    other_versions = if (is.null(r$other_versions)) NA_character_ else r$other_versions,
+                    found_in = r$source,
                     note = rep("", nrow(d)), stringsAsFactors = FALSE)
     d$title <- ifelse(is.na(d$title), r$unstructured, d$title)
 
@@ -64,15 +66,9 @@ references_by_article <- function(x, seeds = NULL) {
     nb <- which(!is.na(d$ref_in_article))
     for (i in un) {
       d$note[i] <- "not in the article's numbered list (found only in OpenAlex)"
-      if (!length(nb) || is.na(d$title[i])) next
-      txt <- paste(ifelse(is.na(d$title[nb]), "", d$title[nb]),
-                   ifelse(is.na(d$citation[nb]), "", d$citation[nb]))
-      sim <- vapply(d$title[nb], function(t) title_similarity(d$title[i], t), numeric(1))
-      cov1 <- coverage_many_citations(d$title[i], txt)            # its title within their text
-      cov2 <- coverage_many_titles(d$title[i], d$title[nb])        # their title within its title
-      score <- pmax(sim, cov1, cov2, na.rm = TRUE)
-      k <- which.max(score)
-      if (length(k) && score[k] >= 0.7)
+      if (!length(nb)) next
+      k <- version_match(d[i, ], d[nb, , drop = FALSE], d$citation[nb])
+      if (!is.na(k))
         d$note[i] <- sprintf("probably another version of ref. %d (e.g. preprint vs published, book vs chapter, duplicate record)",
                              d$ref_in_article[nb[k]])
     }
@@ -88,7 +84,7 @@ references_by_article <- function(x, seeds = NULL) {
   out <- do.call(rbind, out[!vapply(out, is.null, logical(1))])
   if (is.null(out)) return(data.frame())
   out$seed_title <- s$matched_title[match(out$seed_no, s$seed_no)]
-  out <- out[, c("seed_no", "seed_title", "ref_in_article", "ref_no", cols, "found_in", "note")]
+  out <- out[, c("seed_no", "seed_title", "ref_in_article", "ref_no", cols, "other_versions", "found_in", "note")]
   rownames(out) <- NULL
   out
 }

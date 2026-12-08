@@ -209,6 +209,34 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
   links <- links[!duplicated(links[, c("seed_no", "key", "source", "position")]), , drop = FALSE]
   refs <- refs[!duplicated(refs$key), , drop = FALSE]
 
+  # ---- 5b. Other versions of a cited work -----------------------------------
+  # OpenAlex sometimes links a citation to another record of the same work
+  # (published paper for a cited preprint, whole book for a cited chapter,
+  # software for a cited paper, duplicate record). When an article has a
+  # numbered list, such OpenAlex-only references are merged into the
+  # reference the article actually cites; the other version is kept in
+  # `other_versions`.
+  other_v <- character()
+  for (sn in unique(links$seed_no)) {
+    l <- links[links$seed_no == sn, , drop = FALSE]
+    numk <- unique(l$key[l$source %in% c("Crossref", "Europe PMC") & !is.na(l$position)])
+    if (!length(numk)) next
+    nb <- match(numk, refs$key); nb <- nb[!is.na(nb)]
+    cit <- vapply(refs$key[nb], function(k) {
+      v <- l$citation[l$key == k & !is.na(l$citation)]; if (length(v)) v[1] else NA_character_
+    }, character(1))
+    for (k in setdiff(unique(l$key), numk)) {
+      g <- match(k, refs$key); if (is.na(g)) next
+      t <- version_match(refs[g, ], refs[nb, , drop = FALSE], cit)
+      if (is.na(t)) next
+      tk <- refs$key[nb[t]]
+      links$key[links$seed_no == sn & links$key == k] <- tk
+      other_v[tk] <- paste(stats::na.omit(c(other_v[tk], version_label(refs[g, ]))), collapse = " | ")
+    }
+  }
+  links <- links[!duplicated(links[, c("seed_no", "key", "source", "position")]), , drop = FALSE]
+  refs <- refs[refs$key %in% links$key, , drop = FALSE]
+
   # Keep references whose metadata could not be retrieved as placeholder rows
   missing <- setdiff(links$key, refs$key)
   if (length(missing)) {
@@ -226,6 +254,7 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
   refs$n_citing_seeds <- as.integer(cnt[refs$key])
   refs$citing_seeds <- as.character(who[refs$key])
   refs$source <- as.character(src[refs$key])
+  refs$other_versions <- unname(other_v[refs$key])
   refs$is_seed <- (!is.na(refs$openalex_id) & refs$openalex_id %in% seeds$openalex_id) |
                   (!is.na(refs$doi) & refs$doi %in% stats::na.omit(c(seeds$matched_doi, seeds$doi)))
   if (drop_seeds) refs <- refs[!refs$is_seed, , drop = FALSE]
@@ -290,7 +319,7 @@ print.ancestree <- function(x, ...) {
 ref_columns <- function() {
   c("ref_no", "n_citing_seeds", "citing_seeds", "is_seed", "authors", "first_author",
     "year", "title", "journal", "volume", "issue", "pages", "doi", "pmid",
-    "openalex_id", "type", "unstructured", "source")
+    "openalex_id", "type", "unstructured", "other_versions", "source")
 }
 
 empty_links <- function() {
@@ -358,4 +387,32 @@ records_from_crossref <- function(refs) {
   out <- if (!any(keep)) empty_refs() else do.call(rbind, rows[keep])
   attr(out, "pos") <- seq_along(refs)[keep]
   out
+}
+
+# Index of the reference in `pool` of which `rec` is probably another version
+# (preprint vs published, book vs chapter, duplicate record), or NA.
+# `cit` are the pool references' citations as printed in the article.
+version_match <- function(rec, pool, cit = rep(NA_character_, nrow(pool)), min_score = 0.7) {
+  if (is.na(rec$title) || !nrow(pool)) return(NA_integer_)
+  nz <- function(v) ifelse(is.na(v), "", v)
+  txt <- paste(nz(pool$title), nz(cit), nz(pool$unstructured))
+  sim <- vapply(pool$title, function(t) title_similarity(rec$title, t), numeric(1))
+  cov1 <- coverage_many_citations(rec$title, txt)       # its title within their citation
+  cov2 <- coverage_many_titles(rec$title, pool$title)   # their title within its title
+  score <- pmax(sim, cov1, cov2, na.rm = TRUE)
+  year_ok <- is.na(rec$year) | is.na(pool$year) | abs(pool$year - rec$year) <= 3
+  score[!year_ok & score < 0.9] <- 0
+  # different editions of a guideline/statement ("CONSORT 2010" vs "CONSORT")
+  yrs <- function(t) regmatches(t, gregexpr("\\b(19|20)[0-9]{2}\\b", t))[[1]]
+  ry <- yrs(nz(rec$title))
+  diff_ed <- vapply(nz(pool$title), function(t) !setequal(yrs(t), ry), logical(1))
+  score[diff_ed] <- 0
+  k <- which.max(score)
+  if (length(k) && score[k] >= min_score) unname(k) else NA_integer_
+}
+
+version_label <- function(r) {
+  paste0(r$title, if (!is.na(r$year)) paste0(" (", r$year, ")"),
+         if (!is.na(r$journal)) paste0(", ", r$journal),
+         if (!is.na(r$doi)) paste0(", doi:", r$doi))
 }

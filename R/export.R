@@ -19,7 +19,8 @@ export_excel <- function(x, path) {
   links$ref_title <- ifelse(is.na(refs$title), refs$unstructured, refs$title)[match(links$ref_no, refs$ref_no)]
   by_art <- references_by_article(x)
   writexl::write_xlsx(list(References = refs, `By article (ref order)` = by_art,
-                           `Seed articles` = seeds, Links = links),
+                           `Seed articles` = seeds, Links = links,
+                           `Column guide` = column_guide()),
                       path = path)
   invisible(path)
 }
@@ -141,7 +142,8 @@ ref_note <- function(r) {
   n <- r$n_citing_seeds %||% NA
   paste0("Backward citation search (ancestree): cited by ", n, " seed article(s)",
          if (isTRUE(r$is_seed)) "; ALREADY IN SEED LIST" else "",
-         if (!is.na(r$unstructured) && !is.na(r$title)) paste0("; Original citation: ", r$unstructured) else "")
+         if (!is.na(r$unstructured) && !is.na(r$title)) paste0("; Original citation: ", r$unstructured) else "",
+         if (!is.na(r$other_versions %||% NA)) paste0("; Other version: ", r$other_versions) else "")
 }
 
 ris_type <- function(t) {

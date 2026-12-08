@@ -64,6 +64,7 @@ test_that("exports produce valid files", {
   expect_true("%0 Journal Article" %in% e)
   expect_true("%R 10.1/a" %in% e)
   expect_gt(file.size(xl), 1000)
+  expect_true("Column guide" %in% readxl::excel_sheets(xl))
   expect_equal(sum(grepl("^ER", readLines(export_ris(x, ris, include_seeds = FALSE)))), 1)
 })
 
@@ -132,4 +133,16 @@ test_that("chapters of one book keep their numbers and other versions are noted"
   expect_equal(b$title[3], "Fitzmaurice. Chapter 7 of Handbook")
   expect_match(b$note[3], "same record")
   expect_match(b$note[4], "another version of ref. 2")
+})
+
+test_that("other versions are recognised but editions are kept apart", {
+  pool <- ancestree:::empty_refs()[rep(NA_integer_, 2), ]
+  pool$title <- c("CONSORT statement: extension to cluster randomised trials",
+                  "Post-COVID Phenotypic Manifestations are Associated with New-Onset Psychiatric Disease")
+  pool$year <- c(NA, 2023L)
+  rec <- ancestree:::empty_refs()[NA_integer_, ]
+  rec$title <- "Consort 2010 statement: extension to cluster randomised trials"; rec$year <- 2012L
+  expect_true(is.na(ancestree:::version_match(rec, pool)))
+  rec$title <- "Association of post-COVID phenotypic manifestations with new-onset psychiatric disease"; rec$year <- 2024L
+  expect_equal(ancestree:::version_match(rec, pool), 2L)
 })
