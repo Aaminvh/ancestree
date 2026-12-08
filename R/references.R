@@ -66,6 +66,7 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
   counts <- matrix(NA_integer_, nrow(seeds), length(all_sources),
                    dimnames = list(NULL, all_sources))
   expected <- rep(NA_integer_, nrow(seeds))
+  gaps <- rep(NA_character_, nrow(seeds))
   upd_expected <- function(i, n) {
     n <- suppressWarnings(as.integer(n))
     if (length(n) && !is.na(n)) expected[i] <<- max(expected[i], n, na.rm = TRUE)
@@ -117,6 +118,7 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
       recs <- got$recs
       counts[i, src] <- nrow(recs)
       upd_expected(i, got$expected); upd_expected(i, nrow(recs))
+      if (length(got$missing)) gaps[i] <- paste(got$missing, collapse = ", ")
       seed_keys <- unique(link_key[link_seed == s_no])
       for (j in seq_len(nrow(recs))) {
         rec <- recs[j, ]
@@ -231,8 +233,11 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
     !ok, "not searched (article not identified)",
     ifelse(is.na(expected) | expected == 0,
            "no reference list in databases - add from PDF",
+           ifelse(!is.na(gaps) & seeds$n_references < expected,
+                  sprintf("incomplete (%d of %d): reference no. %s not in any database - add from PDF",
+                          seeds$n_references, expected, gaps),
            ifelse(seeds$n_references >= 0.95 * expected, "complete",
-                  sprintf("possibly incomplete (%d of ~%d)", seeds$n_references, expected))))
+                  sprintf("possibly incomplete (%d of ~%d)", seeds$n_references, expected)))))
 
   links$ref_no <- refs$ref_no[match(links$key, refs$key)]
   links <- links[!is.na(links$ref_no), c("seed_no", "ref_no", "source")]
@@ -263,8 +268,8 @@ print.ancestree <- function(x, ...) {
   cat(sprintf("  Seed articles : %d (%d identified, %d to check, %d not found)\n",
               nrow(s), sum(s$status == "matched", na.rm = TRUE),
               sum(grepl("^check", s$status)), sum(!grepl("^(matched|check)", s$status))))
-  cat(sprintf("  Completeness  : %d complete, %d possibly incomplete, %d without reference data\n",
-              sum(s$coverage == "complete"), sum(grepl("^possibly", s$coverage)),
+  cat(sprintf("  Completeness  : %d complete, %d (possibly) incomplete, %d without reference data\n",
+              sum(s$coverage == "complete"), sum(grepl("^(possibly|incomplete)", s$coverage)),
               sum(grepl("^no reference", s$coverage))))
   cat(sprintf("  References    : %d unique (%d links), %d with DOI, %d citation text only\n",
               nrow(r), nrow(unique(x$links[, c("seed_no", "ref_no")])), sum(!is.na(r$doi)),

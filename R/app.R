@@ -178,7 +178,7 @@ ancestree_app <- function() {
     output$seed_note <- shiny::renderUI({
       r <- result(); shiny::req(r)
       bad <- sum(r$seeds$status != "matched")
-      inc <- sum(grepl("^(possibly|no reference)", r$seeds$coverage))
+      inc <- sum(grepl("^(possibly|incomplete|no reference)", r$seeds$coverage))
       if (!bad && !inc) return(shiny::div(class = "alert alert-success",
         "All articles were identified and their reference lists look complete."))
       shiny::div(class = "alert alert-warning",

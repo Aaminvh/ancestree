@@ -89,3 +89,13 @@ test_that("references from different databases are matched", {
   rec$title <- "A totally different paper about caries"; rec$year <- 1990L
   expect_true(is.na(ancestree:::match_ref(rec, pool)))
 })
+
+test_that("gaps in publisher reference numbering are detected", {
+  k <- paste0("10.1016/j.kint.2020.07.035_bib", c(1, 3:27, 29, 30))
+  g <- ancestree:::key_gaps(k)
+  expect_equal(g$max, 30)
+  expect_equal(g$missing, c(2L, 28L))
+  expect_equal(ancestree:::key_gaps(paste0("CR", 1:10))$missing, integer())
+  expect_true(is.na(ancestree:::key_gaps(c("e_1_2_8_2_1", "e_1_2_8_3_1", "e_1_2_8_4_1"))$max))
+  expect_true(is.na(ancestree:::key_gaps(paste0("bib", c(1, 50, 99)))$max))
+})

@@ -21,8 +21,29 @@ src_crossref <- function(doi, mailto) {
   if (is.na(doi)) return(NULL)
   cr <- cr_work(doi, mailto)
   if (is.null(cr)) return(NULL)
-  list(recs = records_from_crossref(cr$reference %||% list()),
-       expected = as.integer(cr$`reference-count` %||% NA))
+  refs <- cr$reference %||% list()
+  n <- as.integer(cr$`reference-count` %||% NA)
+  gap <- key_gaps(vapply(refs, function(r) as_chr1(r$key), character(1)))
+  list(recs = records_from_crossref(refs),
+       expected = if (all(is.na(c(n, gap$max)))) NA_integer_ else max(n, gap$max, na.rm = TRUE),
+       missing = gap$missing)
+}
+
+# Publishers usually number their reference keys ("..._bib12", "CR12",
+# "CIT0012"). Gaps in that numbering show references that were left out of
+# the deposited list. Returns the highest number and the missing numbers.
+key_gaps <- function(keys) {
+  none <- list(max = NA_integer_, missing = integer())
+  keys <- keys[!is.na(keys)]
+  if (length(keys) < 3) return(none)
+  m <- regmatches(keys, regexec("(?i)(?:^|[^a-z])(?:bib|ref|cr|cit|r|b|c)0*([0-9]+)$", keys, perl = TRUE))
+  num <- suppressWarnings(as.integer(vapply(m, function(x) if (length(x) == 2) x[2] else NA_character_, "")))
+  if (anyNA(num) || anyDuplicated(num)) return(none)
+  if (min(num) == 0) num <- num + 1L
+  miss <- setdiff(seq_len(max(num)), num)
+  # only trust plausible numbering (a few gaps, not a different scheme)
+  if (length(miss) > max(3, 0.2 * length(num))) return(none)
+  list(max = max(num), missing = miss)
 }
 
 # ---- Europe PMC -------------------------------------------------------------
