@@ -181,9 +181,9 @@ ancestree_app <- function() {
       lim <- grepl("^limited", r$seeds$citing_coverage %||% "")
       shiny::tagList(
         shiny::div(class = "alert alert-info py-2 my-2",
-          "Newer articles that cite your articles, from OpenAlex and Europe PMC",
-          if (isTRUE(input$s2_forward)) " and Semantic Scholar", ". ",
-          "'Cites' = how many of your articles each one cites; those citing several are usually the most relevant."),
+          paste0("Newer articles that cite your articles, from OpenAlex and Europe PMC",
+                 if (isTRUE(input$s2_forward)) " and Semantic Scholar", ". ",
+                 "'Cites' = how many of your articles each one cites; those citing several are usually the most relevant.")),
         if (any(lim)) shiny::div(class = "alert alert-warning py-2 my-2",
           shiny::strong("Some articles have more citing articles than the limit: "),
           paste(sprintf("article %d (%s)", r$seeds$seed_no[lim], r$seeds$citing_coverage[lim]), collapse = "; "),
