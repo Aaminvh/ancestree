@@ -3,3 +3,4 @@
 ^Dockerfile$
 ^deploy$
 ^README\.md$
+^DEPLOY\.md$
