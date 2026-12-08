@@ -93,7 +93,7 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
     lost <- utils::head(setdiff(unique(link_key), refs$key), 300)
     for (k in seq_along(lost)) {
       notify(progress, 0.4, sprintf("Recovering merged records (%d of %d)", k, length(lost)))
-      w <- tryCatch(oa_work_by_id(lost[k], mailto, api_key), error = function(e) NULL)
+      w <- tryCatch(ancestree_quota = rethrow, oa_work_by_id(lost[k], mailto, api_key), error = function(e) NULL)
       if (is.null(w)) next
       rec <- records_from_openalex(list(w))
       link_key[link_key == lost[k]] <- rec$key
@@ -115,7 +115,7 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
           length(unique(link_key[link_seed == s_no])) >= 0.95 * expected[i]) next
       notify(progress, 0.4 + 0.35 * step / n_steps,
              sprintf("%s: reference list of article %d", source_label[[src]], s_no))
-      got <- tryCatch(fetch_source(src, seeds$matched_doi[i], seeds$matched_pmid[i], mailto),
+      got <- tryCatch(ancestree_quota = rethrow, fetch_source(src, seeds$matched_doi[i], seeds$matched_pmid[i], mailto),
                       error = function(e) NULL)
       if (is.null(got)) next
       recs <- got$recs

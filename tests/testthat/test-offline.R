@@ -146,3 +146,13 @@ test_that("other versions are recognised but editions are kept apart", {
   rec$title <- "Association of post-COVID phenotypic manifestations with new-onset psychiatric disease"; rec$year <- 2024L
   expect_equal(ancestree:::version_match(rec, pool), 2L)
 })
+
+test_that("a long rate-limit wait stops at once with a clear message", {
+  httr2::local_mocked_responses(function(req)
+    httr2::response(429, headers = list(`Retry-After` = "6000")))
+  t0 <- Sys.time()
+  expect_error(ancestree:::api_request("https://api.openalex.org/works"),
+               "OpenAlex allowance", class = "ancestree_quota")
+  expect_lt(as.numeric(Sys.time() - t0, units = "secs"), 5)
+  expect_error(ancestree:::api_request("https://api.semanticscholar.org/x"), "limiting requests")
+})

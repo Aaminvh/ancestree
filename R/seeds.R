@@ -146,7 +146,7 @@ resolve_seeds <- function(seeds, mailto = getOption("ancestree.mailto"),
   for (i in seq_len(n)) {
     notify(progress, (i - 1) / max(n, 1),
            sprintf("Identifying article %d of %d", i, n))
-    res[[i]] <- tryCatch(resolve_one(seeds[i, ], mailto, api_key, min_score),
+    res[[i]] <- tryCatch(ancestree_quota = rethrow, resolve_one(seeds[i, ], mailto, api_key, min_score),
                          error = function(e) list(status = paste("error:", conditionMessage(e))))
   }
   col <- function(f, na = NA_character_) vapply(res, function(r) as_chr1(r[[f]]) %||% na, character(1))
@@ -172,7 +172,7 @@ resolve_one <- function(s, mailto, api_key, min_score) {
   if (!is.na(s$doi)) {
     w <- oa_work_by_doi(s$doi, mailto, api_key)
     if (!is.null(w)) return(work_result(w, "doi", 1, "matched"))
-    cr <- tryCatch(cr_work(s$doi, mailto), error = function(e) NULL)
+    cr <- tryCatch(ancestree_quota = rethrow, cr_work(s$doi, mailto), error = function(e) NULL)
     if (!is.null(cr))
       return(list(doi = s$doi, title = as_chr1(cr$title), year = cr_year(cr),
                   first_author = cr_first_author(cr), method = "doi (Crossref only)",
@@ -197,7 +197,7 @@ resolve_one <- function(s, mailto, api_key, min_score) {
 
   # 3. Free-text / bibliographic search in Crossref, then fetch from OpenAlex
   q <- paste(stats::na.omit(c(s$author, s$title, s$journal, s$year)), collapse = " ")
-  items <- tryCatch(cr_bibliographic(q, mailto = mailto), error = function(e) list())
+  items <- tryCatch(ancestree_quota = rethrow, cr_bibliographic(q, mailto = mailto), error = function(e) list())
   cbest <- list(score = 0)
   for (it in items) {
     t <- as_chr1(it$title)

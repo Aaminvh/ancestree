@@ -129,7 +129,7 @@ ancestree_app <- function() {
       res <- shiny::withProgress(message = "Tracing references", value = 0, {
         last <- 0
         tryCatch(trace_references(
-          seeds, mailto = input$mailto, api_key = if (nzchar(input$api_key)) input$api_key,
+          seeds, mailto = input$mailto, api_key = if (nzchar(input$api_key)) input$api_key else default_api_key(),
           sources = if (length(input$sources)) input$sources else all_sources,
           resolve_unstructured = input$resolve_unstructured, min_score = input$min_score, drop_seeds = input$drop_seeds,
           progress = function(v, d) { shiny::incProgress(v - last, detail = d); last <<- v }),

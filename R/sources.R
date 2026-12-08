@@ -225,7 +225,7 @@ resolve_unstructured_dois <- function(recs, mailto, progress = NULL) {
     r <- recs[i, ]
     q <- if (!is.na(r$unstructured)) r$unstructured else
       paste(stats::na.omit(c(r$first_author, r$title, r$journal, r$year)), collapse = " ")
-    items <- tryCatch(cr_bibliographic(q, n = 3, mailto = mailto), error = function(e) list())
+    items <- tryCatch(ancestree_quota = rethrow, cr_bibliographic(q, n = 3, mailto = mailto), error = function(e) list())
     for (it in items) {
       t <- as_chr1(it$title)
       ok <- if (!is.na(r$title)) title_similarity(r$title, t) >= 0.9 else
