@@ -68,6 +68,7 @@ ancestree_app <- function() {
       bslib::value_box("Articles identified", shiny::textOutput("vb_seeds"),
                        showcase = shiny::icon("file-lines")),
       bslib::value_box("Unique references", shiny::textOutput("vb_refs"),
+                       shiny::textOutput("vb_refs_missing"),
                        showcase = shiny::icon("book")),
       bslib::value_box("Complete reference lists", shiny::textOutput("vb_complete"),
                        showcase = shiny::icon("list-check")),
@@ -84,6 +85,7 @@ ancestree_app <- function() {
           shiny::downloadButton("dl_enw", "EndNote (.enw)", class = "btn-sm btn-outline-primary"))),
       bslib::navset_underline(
         bslib::nav_panel("References",
+          shiny::uiOutput("missing_note"),
           shiny::radioButtons("ref_order", NULL, inline = TRUE,
             choices = c("Most cited first" = "cited", "Alphabetical" = "alpha",
                         "By article (reference number)" = "article")),
@@ -144,6 +146,28 @@ ancestree_app <- function() {
     })
     output$vb_refs <- shiny::renderText({
       r <- result(); if (is.null(r)) "–" else format(nrow(r$references), big.mark = ",")
+    })
+    n_missing <- function(r) {
+      m <- r$seeds$missing_ref_numbers
+      if (is.null(m)) return(0L)
+      sum(lengths(strsplit(m[!is.na(m)], ",", fixed = TRUE)))
+    }
+    output$vb_refs_missing <- shiny::renderText({
+      r <- result(); if (is.null(r)) return("")
+      n <- n_missing(r)
+      if (n) sprintf("+ %d not in any database (check PDF)", n) else ""
+    })
+    output$missing_note <- shiny::renderUI({
+      r <- result(); shiny::req(r)
+      m <- r$seeds$missing_ref_numbers
+      has <- !is.na(m %||% NA)
+      if (!any(has)) return(NULL)
+      items <- sprintf("Article %d: reference no. %s", r$seeds$seed_no[has], m[has])
+      shiny::div(class = "alert alert-danger py-2 my-2",
+        shiny::strong(sprintf("%d reference(s) are not in any database", n_missing(r))),
+        " - the publisher left them out, so they must be added by hand from the article's PDF. ",
+        "Choose 'By article (reference number)' to see where they belong.",
+        shiny::tags$ul(class = "mb-0", lapply(items, shiny::tags$li)))
     })
     output$vb_complete <- shiny::renderText({
       r <- result(); if (is.null(r)) return("–")
