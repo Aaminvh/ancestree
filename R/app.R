@@ -106,13 +106,14 @@ ancestree_app <- function() {
           shiny::downloadButton("dl_ris", "EndNote / RIS", class = "btn-sm btn-outline-primary"),
           shiny::downloadButton("dl_enw", "EndNote (.enw)", class = "btn-sm btn-outline-primary"))),
       bslib::navset_underline(
-        bslib::nav_panel("References",
+        id = "result_tabs",
+        bslib::nav_panel("References", value = "refs",
           shiny::uiOutput("missing_note"),
           shiny::radioButtons("ref_order", NULL, inline = TRUE,
             choices = c("Most cited first" = "cited", "Alphabetical" = "alpha",
                         "By article (reference number)" = "article")),
           table_out("tbl_refs")),
-        bslib::nav_panel("Citing articles",
+        bslib::nav_panel("Citing articles", value = "cits",
           shiny::uiOutput("cit_note"),
           table_out("tbl_cits")),
         bslib::nav_panel("Seed articles", shiny::uiOutput("seed_note"), table_out("tbl_seeds")),
@@ -176,6 +177,11 @@ ancestree_app <- function() {
                                     duration = NULL); NULL })
       })
       result(res)
+      # show the list that was asked for
+      bslib::nav_select("result_tabs", if (!has_back(res)) "cits" else "refs")
+      if (!is.null(res$citations) && has_back(res))
+        shiny::showNotification("Citing articles are in the 'Citing articles' tab under Results.",
+                                type = "message", duration = 10)
     })
 
     output$vb_seeds <- shiny::renderText({
@@ -229,6 +235,11 @@ ancestree_app <- function() {
     })
     output$missing_note <- shiny::renderUI({
       r <- result(); shiny::req(r)
+      if (!has_back(r))
+        return(shiny::div(class = "alert alert-info py-2 my-2",
+          "This search looked for articles citing yours only - see the ",
+          shiny::actionLink("goto_cits", "Citing articles tab"), ". ",
+          "Choose 'References in my articles' or 'Both' to get reference lists."))
       m <- r$seeds$missing_ref_numbers
       has <- !is.na(m %||% NA)
       if (!any(has)) return(NULL)
@@ -247,8 +258,9 @@ ancestree_app <- function() {
       r <- result(); if (is.null(r) || !has_back(r)) "–" else sum(r$references$n_citing_seeds >= 2, na.rm = TRUE)
     })
 
+    shiny::observeEvent(input$goto_cits, bslib::nav_select("result_tabs", "cits"))
     show_refs <- shiny::reactive({
-      r <- result(); shiny::req(r)
+      r <- result(); shiny::req(r, has_back(r))
       ord <- input$ref_order %||% "cited"
       if (ord == "article") {
         d <- references_by_article(r)
