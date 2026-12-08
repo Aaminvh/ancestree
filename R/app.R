@@ -33,7 +33,7 @@ ancestree_app <- function() {
 
   ui <- bslib::page_sidebar(
     title = shiny::div(shiny::strong("ancestree"),
-                       shiny::span(" – trace the references of your articles",
+                       shiny::span(" – trace the references and citations of your articles",
                                    style = "font-weight:300;font-size:0.9em;")),
     theme = bslib::bs_theme(version = 5, primary = "#2E7D5B"),
     sidebar = bslib::sidebar(
@@ -45,6 +45,11 @@ ancestree_app <- function() {
                        placeholder = "RIS (EndNote export), CSV, Excel, TXT"),
       shiny::helpText("CSV/Excel: columns named doi, title, author, year. ",
                       "RIS: export your included studies from EndNote as RIS."),
+      shiny::radioButtons("direction", "Search for",
+        choices = c("References in my articles (backward)" = "backward",
+                    "Articles that cite my articles (forward)" = "forward",
+                    "Both" = "both"),
+        selected = "backward"),
       shiny::textInput("mailto", "Your e-mail (optional, faster API access)",
                        value = getOption("ancestree.mailto", "")),
       bslib::accordion(open = FALSE, bslib::accordion_panel(
@@ -56,10 +61,14 @@ ancestree_app <- function() {
           selected = all_sources),
         shiny::checkboxInput("resolve_unstructured",
           "Look up DOIs for citations without one (slower, better EndNote records)", FALSE),
-        shiny::checkboxInput("drop_seeds", "Remove references already in my list", FALSE),
+        shiny::numericInput("max_cit", "Forward search: maximum citing articles per article",
+                            2000, min = 100, max = 10000, step = 100),
+        shiny::checkboxInput("s2_forward",
+          "Forward search: also search Semantic Scholar (adds preprints, slower)", FALSE),
+        shiny::checkboxInput("drop_seeds", "Remove articles already in my list", FALSE),
         shiny::passwordInput("api_key", "OpenAlex API key (optional)")
       )),
-      shiny::actionButton("go", "Trace references", class = "btn-primary btn-lg w-100",
+      shiny::actionButton("go", "Search", class = "btn-primary btn-lg w-100",
                           icon = shiny::icon("diagram-project")),
       shiny::actionLink("load_example", "Load an example")
     ),
@@ -73,7 +82,10 @@ ancestree_app <- function() {
       bslib::value_box("Complete reference lists", shiny::textOutput("vb_complete"),
                        showcase = shiny::icon("list-check")),
       bslib::value_box("Cited by ≥ 2 articles", shiny::textOutput("vb_multi"),
-                       showcase = shiny::icon("link"))
+                       showcase = shiny::icon("link")),
+      bslib::value_box("Citing articles", shiny::textOutput("vb_cit"),
+                       shiny::textOutput("vb_cit_multi"),
+                       showcase = shiny::icon("arrow-right-to-bracket"))
     ),
     bslib::card(
       bslib::card_header(
@@ -90,6 +102,9 @@ ancestree_app <- function() {
             choices = c("Most cited first" = "cited", "Alphabetical" = "alpha",
                         "By article (reference number)" = "article")),
           table_out("tbl_refs")),
+        bslib::nav_panel("Citing articles",
+          shiny::uiOutput("cit_note"),
+          table_out("tbl_cits")),
         bslib::nav_panel("Seed articles", shiny::uiOutput("seed_note"), table_out("tbl_seeds")),
         bslib::nav_panel("How it works", shiny::markdown(app_help_text())))
     )
@@ -126,11 +141,14 @@ ancestree_app <- function() {
         shiny::showNotification("Please run at most 500 articles at a time.", type = "warning")
         return()
       }
-      res <- shiny::withProgress(message = "Tracing references", value = 0, {
+      res <- shiny::withProgress(message = "Searching", value = 0, {
         last <- 0
-        tryCatch(trace_references(
-          seeds, mailto = input$mailto, api_key = if (nzchar(input$api_key)) input$api_key else default_api_key(),
+        tryCatch(snowball(
+          seeds, direction = input$direction %||% "backward",
+          mailto = input$mailto, api_key = if (nzchar(input$api_key)) input$api_key else default_api_key(),
           sources = if (length(input$sources)) input$sources else all_sources,
+          forward_sources = c("openalex", "europepmc", if (isTRUE(input$s2_forward)) "semanticscholar"),
+          max_per_article = max(100, min(10000, input$max_cit %||% 2000, na.rm = TRUE)),
           resolve_unstructured = input$resolve_unstructured, min_score = input$min_score, drop_seeds = input$drop_seeds,
           progress = function(v, d) { shiny::incProgress(v - last, detail = d); last <<- v }),
           error = function(e) {
@@ -144,8 +162,39 @@ ancestree_app <- function() {
       r <- result(); if (is.null(r)) return("–")
       sprintf("%d / %d", sum(r$seeds$status == "matched"), nrow(r$seeds))
     })
+    has_back <- function(r) !is.null(r$seeds$coverage)
     output$vb_refs <- shiny::renderText({
-      r <- result(); if (is.null(r)) "–" else format(nrow(r$references), big.mark = ",")
+      r <- result(); if (is.null(r) || !has_back(r)) "–" else format(nrow(r$references), big.mark = ",")
+    })
+    output$vb_cit <- shiny::renderText({
+      r <- result(); if (is.null(r) || is.null(r$citations)) "–" else format(nrow(r$citations), big.mark = ",")
+    })
+    output$vb_cit_multi <- shiny::renderText({
+      r <- result(); if (is.null(r) || is.null(r$citations)) return("")
+      sprintf("%d cite 2 or more of your articles", sum(r$citations$n_cited_seeds >= 2, na.rm = TRUE))
+    })
+    output$cit_note <- shiny::renderUI({
+      r <- result(); shiny::req(r)
+      if (is.null(r$citations))
+        return(shiny::div(class = "alert alert-info py-2 my-2",
+          "Choose 'Articles that cite my articles (forward)' or 'Both' and press Search to find citing articles."))
+      lim <- grepl("^limited", r$seeds$citing_coverage %||% "")
+      shiny::tagList(
+        shiny::div(class = "alert alert-info py-2 my-2",
+          "Newer articles that cite your articles, from OpenAlex and Europe PMC",
+          if (isTRUE(input$s2_forward)) " and Semantic Scholar", ". ",
+          "'Cites' = how many of your articles each one cites; those citing several are usually the most relevant."),
+        if (any(lim)) shiny::div(class = "alert alert-warning py-2 my-2",
+          shiny::strong("Some articles have more citing articles than the limit: "),
+          paste(sprintf("article %d (%s)", r$seeds$seed_no[lim], r$seeds$citing_coverage[lim]), collapse = "; "),
+          ". Raise the limit under Advanced options to get all."))
+    })
+    show_cits <- shiny::reactive({
+      r <- result(); shiny::req(r, r$citations)
+      d <- r$citations
+      d <- d[, c("cit_no", "n_cited_seeds", "first_author", "year", "title", "journal", "doi", "is_seed")]
+      names(d) <- c("#", "Cites", "First author", "Year", "Title", "Journal", "DOI", "Already in list")
+      d
     })
     n_missing <- function(r) {
       m <- r$seeds$missing_ref_numbers
@@ -170,11 +219,11 @@ ancestree_app <- function() {
         shiny::tags$ul(class = "mb-0", lapply(items, shiny::tags$li)))
     })
     output$vb_complete <- shiny::renderText({
-      r <- result(); if (is.null(r)) return("–")
+      r <- result(); if (is.null(r) || !has_back(r)) return("–")
       sprintf("%d / %d", sum(r$seeds$coverage == "complete"), sum(r$seeds$status == "matched"))
     })
     output$vb_multi <- shiny::renderText({
-      r <- result(); if (is.null(r)) "–" else sum(r$references$n_citing_seeds >= 2, na.rm = TRUE)
+      r <- result(); if (is.null(r) || !has_back(r)) "–" else sum(r$references$n_citing_seeds >= 2, na.rm = TRUE)
     })
 
     show_refs <- shiny::reactive({
@@ -197,8 +246,10 @@ ancestree_app <- function() {
     })
     show_seeds <- shiny::reactive({
       r <- result(); shiny::req(r)
-      r$seeds[, c("seed_no", "input", "status", "coverage", "n_references", "expected_refs",
-                  "match_score", "matched_title", "matched_year", "matched_doi")]
+      cols <- c("seed_no", "input", "status", "coverage", "n_references", "expected_refs",
+                "citing_coverage", "n_citing", "citing_total",
+                "match_score", "matched_title", "matched_year", "matched_doi")
+      r$seeds[, intersect(cols, names(r$seeds))]
     })
 
     if (has_dt) {
@@ -213,19 +264,25 @@ ancestree_app <- function() {
             fontWeight = DT::styleEqual("NOT IN ANY DATABASE - check the article's PDF", "bold"))
         tb
       })
-      output$tbl_seeds <- DT::renderDT(DT::formatStyle(
-        DT::datatable(show_seeds(), rownames = FALSE, options = opts),
-        c("status", "coverage"), color = DT::styleEqual(c("matched", "complete"),
-                                                         c("#2E7D5B", "#2E7D5B"), default = "#B3261E")))
+      output$tbl_cits <- DT::renderDT(DT::datatable(show_cits(), rownames = FALSE, filter = "top",
+                                                    options = opts))
+      output$tbl_seeds <- DT::renderDT({
+        d <- show_seeds()
+        st <- intersect(c("status", "coverage", "citing_coverage"), names(d))
+        DT::formatStyle(DT::datatable(d, rownames = FALSE, options = opts), st,
+          color = DT::styleEqual(c("matched", "complete", "all citing articles retrieved"),
+                                 rep("#2E7D5B", 3), default = "#B3261E"))
+      })
     } else {
       output$tbl_refs <- shiny::renderTable(utils::head(show_refs(), 200))
       output$tbl_seeds <- shiny::renderTable(show_seeds())
+      output$tbl_cits <- shiny::renderTable(utils::head(show_cits(), 200))
     }
 
     output$seed_note <- shiny::renderUI({
       r <- result(); shiny::req(r)
       bad <- sum(r$seeds$status != "matched")
-      inc <- sum(grepl("^(possibly|incomplete|no reference)", r$seeds$coverage))
+      inc <- sum(grepl("^(possibly|incomplete|no reference)", r$seeds$coverage %||% character()))
       if (!bad && !inc) return(shiny::div(class = "alert alert-success",
         "All articles were identified and their reference lists look complete."))
       shiny::div(class = "alert alert-warning",
@@ -235,7 +292,7 @@ ancestree_app <- function() {
                           "(see the coverage column). Check these reference lists by hand from the PDF."))
     })
 
-    stamp <- function(ext) function() paste0("ancestree_references_", format(Sys.Date()), ".", ext)
+    stamp <- function(ext) function() paste0("ancestree_", format(Sys.Date()), ".", ext)
     output$dl_xlsx <- shiny::downloadHandler(stamp("xlsx"), function(file) {
       shiny::req(result()); export_excel(result(), file) })
     output$dl_ris <- shiny::downloadHandler(stamp("ris"), function(file) {
@@ -266,10 +323,20 @@ app_help_text <- function() {
 4. **Check completeness**: for each article the number of references found is compared
    with the reference count reported by the databases (*coverage* column).
 
+### Forward search (articles citing your articles)
+Choose *Articles that cite my articles* or *Both*. Citing articles come from
+**OpenAlex** and **Europe PMC** (optionally **Semantic Scholar**, which adds preprints),
+are merged and de-duplicated, and *Cites* shows how many of your articles each one
+cites. Very highly cited articles are limited to the newest 2,000 citing articles
+(change under *Advanced options*); the *citing_coverage* column says when this happened.
+Google Scholar cannot be searched automatically (it has no API and does not allow it).
+
 ### Importing into EndNote
 *File › Import › File*, choose the `.ris` file with import option
 **Reference Manager (RIS)**, or the `.enw` file with **EndNote Import**.
 The number of citing articles is in the *Notes* field; the seed numbers in *Label*.
+Records have the keyword *ancestree backward* (references) or *ancestree forward*
+(citing articles), so you can make a group of each in EndNote.
 
 ### Limitations
 Reference lists come from open bibliographic databases. Coverage is very good for

@@ -11,17 +11,32 @@
 #' @export
 export_excel <- function(x, path) {
   stopifnot(inherits(x, "ancestree"))
-  refs <- x$references
-  refs$doi_link <- ifelse(is.na(refs$doi), NA_character_, paste0("https://doi.org/", refs$doi))
+  doi_link <- function(d) ifelse(is.na(d), NA_character_, paste0("https://doi.org/", d))
   seeds <- x$seeds
-  links <- x$links
-  links$seed_title <- seeds$matched_title[match(links$seed_no, seeds$seed_no)]
-  links$ref_title <- ifelse(is.na(refs$title), refs$unstructured, refs$title)[match(links$ref_no, refs$ref_no)]
-  by_art <- references_by_article(x)
-  writexl::write_xlsx(list(References = refs, `By article (ref order)` = by_art,
-                           `Seed articles` = seeds, Links = links,
-                           `Column guide` = column_guide()),
-                      path = path)
+  sheets <- list()
+  refs <- x$references
+  if (!is.null(refs) && nrow(refs)) {
+    refs$doi_link <- doi_link(refs$doi)
+    links <- x$links
+    links$seed_title <- seeds$matched_title[match(links$seed_no, seeds$seed_no)]
+    links$ref_title <- ifelse(is.na(refs$title), refs$unstructured, refs$title)[match(links$ref_no, refs$ref_no)]
+    sheets$References <- refs
+    sheets$`By article (ref order)` <- references_by_article(x)
+  }
+  ci <- x$citations
+  if (!is.null(ci)) {
+    ci$doi_link <- doi_link(ci$doi)
+    cl <- x$citation_links
+    cl$seed_title <- seeds$matched_title[match(cl$seed_no, seeds$seed_no)]
+    cl$citing_title <- ci$title[match(cl$cit_no, ci$cit_no)]
+    sheets$`Citing articles` <- ci
+  }
+  sheets$`Seed articles` <- seeds
+  if (!is.null(refs) && nrow(refs)) sheets$Links <- links
+  if (!is.null(ci)) sheets$`Citation links` <- cl
+  g <- column_guide()
+  sheets$`Column guide` <- g[g$sheet %in% c("All sheets", names(sheets)), , drop = FALSE]
+  writexl::write_xlsx(sheets, path = path)
   invisible(path)
 }
 
@@ -53,7 +68,8 @@ export_ris <- function(x, path, include_seeds = TRUE) {
       tag("DO", r$doi),
       tag("UR", if (!is.na(r$doi)) paste0("https://doi.org/", r$doi)),
       tag("AN", r$pmid),
-      tag("LB", paste0("seeds: ", r$citing_seeds)),
+      tag("LB", rec_label(r)),
+      tag("KW", paste0("ancestree ", r$direction %||% "backward")),
       tag("N1", ref_note(r)),
       tag("DB", r$source),
       "ER  - ", "")
@@ -86,7 +102,8 @@ export_endnote <- function(x, path, include_seeds = TRUE) {
       tag("%P", r$pages, sep = " "), tag("%R", r$doi, sep = " "),
       tag("%U", if (!is.na(r$doi)) paste0("https://doi.org/", r$doi), sep = " "),
       tag("%M", r$pmid, sep = " "),
-      tag("%F", paste0("seeds: ", r$citing_seeds), sep = " "),
+      tag("%F", rec_label(r), sep = " "),
+      tag("%K", paste0("ancestree ", r$direction %||% "backward"), sep = " "),
       tag("%Z", ref_note(r), sep = " "),
       tag("%W", r$source, sep = " "),
       "")
@@ -114,15 +131,34 @@ write_all <- function(x, stem, formats = c("xlsx", "ris", "enw")) {
 
 # ---- helpers -----------------------------------------------------------------
 
+# References (backward) and citing articles (forward) as one table for
+# RIS / EndNote; a work found in both directions appears once.
 export_refs <- function(x, include_seeds) {
   refs <- if (inherits(x, "ancestree")) x$references else x
-  if (!include_seeds && "is_seed" %in% names(refs)) refs <- refs[!refs$is_seed, , drop = FALSE]
+  if (is.null(refs)) refs <- empty_refs_out()
+  refs$direction <- rep("backward", nrow(refs))
+  ci <- if (inherits(x, "ancestree")) x$citations else NULL
+  if (!is.null(ci) && nrow(ci)) {
+    both <- (!is.na(ci$openalex_id) & ci$openalex_id %in% refs$openalex_id) |
+            (!is.na(ci$doi) & ci$doi %in% refs$doi)
+    ci <- ci[!both, , drop = FALSE]
+    add <- data.frame(ref_no = NA_integer_, n_citing_seeds = NA_integer_, citing_seeds = NA_character_,
+                      ci[, c("is_seed", "authors", "first_author", "year", "title", "journal", "volume",
+                             "issue", "pages", "doi", "pmid", "openalex_id", "type")],
+                      unstructured = NA_character_, other_versions = NA_character_,
+                      source = ci$source, direction = "forward",
+                      n_cited_seeds = ci$n_cited_seeds, cited_seeds = ci$cited_seeds,
+                      stringsAsFactors = FALSE)
+    refs$n_cited_seeds <- NA_integer_; refs$cited_seeds <- NA_character_
+    refs <- rbind(refs, add[, names(refs)])
+  }
+  if (!include_seeds && "is_seed" %in% names(refs)) refs <- refs[!refs$is_seed %in% TRUE, , drop = FALSE]
   refs
 }
 
 tag <- function(code, value, sep = "  - ") {
   value <- as.character(unlist(value))
-  value <- value[!is.na(value) & nzchar(trimws(value)) & value != "seeds: NA"]
+  value <- value[!is.na(value) & nzchar(trimws(value)) & !value %in% c("seeds: NA", "cites seeds: NA")]
   if (!length(value)) return(character())
   value <- gsub("[\r\n]+", " ", value)
   paste0(code, sep, value)
@@ -138,7 +174,16 @@ page_part <- function(p, k) {
   if (length(parts) >= k) trimws(parts[k]) else NA_character_
 }
 
+rec_label <- function(r) {
+  if (identical(r$direction, "forward")) paste0("cites seeds: ", r$cited_seeds)
+  else paste0("seeds: ", r$citing_seeds)
+}
+
 ref_note <- function(r) {
+  if (identical(r$direction, "forward"))
+    return(paste0("Forward citation search (ancestree): cites ", r$n_cited_seeds,
+                  " of your seed article(s) (", r$cited_seeds, ")",
+                  if (isTRUE(r$is_seed)) "; ALREADY IN SEED LIST" else ""))
   n <- r$n_citing_seeds %||% NA
   paste0("Backward citation search (ancestree): cited by ", n, " seed article(s)",
          if (isTRUE(r$is_seed)) "; ALREADY IN SEED LIST" else "",

@@ -47,16 +47,9 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
                              min_score = 0.8, drop_seeds = FALSE,
                              progress = if (interactive()) console_progress) {
   sources <- match.arg(sources, all_sources, several.ok = TRUE)
-  seeds <- if (is.character(x) && length(x) == 1 && file.exists(x)) read_seeds(x)
-           else if (is.data.frame(x) && "seed_no" %in% names(x)) x
-           else as_seeds(x)
-  if (!nrow(seeds)) stop("No usable seed articles in the input.", call. = FALSE)
-
   sub_progress <- function(from, to) function(v, d) notify(progress, from + (to - from) * v, d)
-  seeds <- resolve_seeds(seeds, mailto, api_key, min_score, sub_progress(0, 0.2))
+  seeds <- prepare_seeds(x, mailto, api_key, min_score, sub_progress(0, 0.2))
   ok <- seeds$status == "matched"
-  seeds$matched_pmid <- vapply(seeds$work, function(w)
-    if (is.null(w)) NA_character_ else sub("^.*/", "", as_chr1(w$ids$pmid)), character(1))
 
   refs <- empty_refs()
   link_seed <- integer(); link_key <- character(); link_src <- character()
@@ -300,19 +293,35 @@ fill_missing <- function(a, b) {
 
 #' @export
 print.ancestree <- function(x, ...) {
-  s <- x$seeds; r <- x$references
-  cat("<ancestree> backward citation search\n")
-  cat(sprintf("  Seed articles : %d (%d identified, %d to check, %d not found)\n",
+  s <- x$seeds; r <- x$references; ci <- x$citations
+  cat("<ancestree> citation search
+")
+  cat(sprintf("  Seed articles : %d (%d identified, %d to check, %d not found)
+",
               nrow(s), sum(s$status == "matched", na.rm = TRUE),
               sum(grepl("^check", s$status)), sum(!grepl("^(matched|check)", s$status))))
-  cat(sprintf("  Completeness  : %d complete, %d (possibly) incomplete, %d without reference data\n",
-              sum(s$coverage == "complete"), sum(grepl("^(possibly|incomplete)", s$coverage)),
-              sum(grepl("^no reference", s$coverage))))
-  cat(sprintf("  References    : %d unique (%d links), %d with DOI, %d citation text only\n",
-              nrow(r), nrow(unique(x$links[, c("seed_no", "ref_no")])), sum(!is.na(r$doi)),
-              sum(is.na(r$title) & !is.na(r$unstructured))))
-  cat(sprintf("  Already seeds : %d\n", sum(r$is_seed, na.rm = TRUE)))
-  cat("Use write_all(x, \"file_stem\") to export Excel + EndNote files.\n")
+  if (!is.null(s$coverage)) {
+    cat(sprintf("  Completeness  : %d complete, %d (possibly) incomplete, %d without reference data
+",
+                sum(s$coverage == "complete"), sum(grepl("^(possibly|incomplete)", s$coverage)),
+                sum(grepl("^no reference", s$coverage))))
+    cat(sprintf("  References    : %d unique (%d links), %d with DOI, %d citation text only
+",
+                nrow(r), nrow(unique(x$links[, c("seed_no", "ref_no")])), sum(!is.na(r$doi)),
+                sum(is.na(r$title) & !is.na(r$unstructured))))
+    cat(sprintf("  Already seeds : %d
+", sum(r$is_seed, na.rm = TRUE)))
+  }
+  if (!is.null(ci)) {
+    cat(sprintf("  Citing articles: %d unique, %d cite 2+ of your articles%s
+", nrow(ci),
+                sum(ci$n_cited_seeds >= 2, na.rm = TRUE),
+                if (any(grepl("^limited", s$citing_coverage)))
+                  sprintf("; %d article(s) limited (see citing_coverage)", sum(grepl("^limited", s$citing_coverage)))
+                else ""))
+  }
+  cat("Use write_all(x, \"file_stem\") to export Excel + EndNote files.
+")
   invisible(x)
 }
 
@@ -415,4 +424,18 @@ version_label <- function(r) {
   paste0(r$title, if (!is.na(r$year)) paste0(" (", r$year, ")"),
          if (!is.na(r$journal)) paste0(", ", r$journal),
          if (!is.na(r$doi)) paste0(", doi:", r$doi))
+}
+
+# Read and identify the seed articles once (skipped if `x` is already the
+# output of this function, e.g. when both search directions are run).
+prepare_seeds <- function(x, mailto, api_key, min_score, progress = NULL) {
+  if (is.data.frame(x) && "work" %in% names(x)) return(x)
+  seeds <- if (is.character(x) && length(x) == 1 && file.exists(x)) read_seeds(x)
+           else if (is.data.frame(x) && "seed_no" %in% names(x)) x
+           else as_seeds(x)
+  if (!nrow(seeds)) stop("No usable seed articles in the input.", call. = FALSE)
+  seeds <- resolve_seeds(seeds, mailto, api_key, min_score, progress)
+  seeds$matched_pmid <- vapply(seeds$work, function(w)
+    if (is.null(w)) NA_character_ else sub("^.*/", "", as_chr1(w$ids$pmid)), character(1))
+  seeds
 }

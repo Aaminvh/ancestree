@@ -156,3 +156,38 @@ test_that("a long rate-limit wait stops at once with a clear message", {
   expect_lt(as.numeric(Sys.time() - t0, units = "secs"), 5)
   expect_error(ancestree:::api_request("https://api.semanticscholar.org/x"), "limiting requests")
 })
+
+test_that("citing articles from several databases are merged", {
+  pool <- ancestree:::empty_refs()[rep(NA_integer_, 2), ]
+  pool$key <- c("W1", "W2"); pool$openalex_id <- pool$key
+  pool$title <- c("Multiple imputation in nephrology research", "Missing data in dental trials")
+  pool$year <- c(2022L, 2023L); pool$pmid <- c("111", NA); pool$doi <- c(NA, "10.1000/abc")
+  recs <- ancestree:::empty_refs()[rep(NA_integer_, 3), ]
+  recs$pmid <- c("111", NA, NA)
+  recs$title <- c("x", "Missing Data in Dental Trials.", "A brand new citing paper")
+  recs$year <- c(2022L, 2023L, 2024L)
+  m <- ancestree:::merge_into(recs, pool, c("W1", "W2"))
+  expect_equal(m$keys[1:2], c("W1", "W2"))
+  expect_equal(nrow(m$pool), 3)
+})
+
+test_that("RIS export combines backward and forward records", {
+  refs <- ancestree:::empty_refs_out()[NA_integer_, ]
+  refs$ref_no <- 1L; refs$n_citing_seeds <- 1L; refs$citing_seeds <- "1"; refs$is_seed <- FALSE
+  refs$title <- "A reference"; refs$doi <- "10.1000/ref"
+  ci <- data.frame(cit_no = 1:2, n_cited_seeds = c(2L, 1L), cited_seeds = c("1; 2", "1"), is_seed = FALSE,
+                   authors = "Doe, J", first_author = "Doe, J", year = 2024L,
+                   title = c("A citing paper", "The reference again"), journal = NA, volume = NA,
+                   issue = NA, pages = NA, doi = c("10.1000/cit", "10.1000/ref"), pmid = NA,
+                   openalex_id = NA, type = "article", source = "OpenAlex", stringsAsFactors = FALSE)
+  x <- structure(list(references = refs, seeds = data.frame(seed_no = 1:2, matched_title = c("S1", "S2")),
+                      links = ancestree:::empty_links_out(), citations = ci,
+                      citation_links = data.frame(seed_no = 1L, cit_no = 1L, source = "OpenAlex")),
+                 class = "ancestree")
+  f <- tempfile(fileext = ".ris"); export_ris(x, f); r <- readLines(f)
+  expect_equal(sum(r == "ER  - "), 2)
+  expect_true("KW  - ancestree forward" %in% r)
+  expect_true(any(grepl("cites 2 of your seed", r)))
+  xl <- tempfile(fileext = ".xlsx"); export_excel(x, xl)
+  expect_true(all(c("Citing articles", "Citation links", "Column guide") %in% readxl::excel_sheets(xl)))
+})
