@@ -83,7 +83,11 @@ ancestree_app <- function() {
           shiny::downloadButton("dl_ris", "EndNote / RIS", class = "btn-sm btn-outline-primary"),
           shiny::downloadButton("dl_enw", "EndNote (.enw)", class = "btn-sm btn-outline-primary"))),
       bslib::navset_underline(
-        bslib::nav_panel("References", table_out("tbl_refs")),
+        bslib::nav_panel("References",
+          shiny::radioButtons("ref_order", NULL, inline = TRUE,
+            choices = c("Most cited first" = "cited", "Alphabetical" = "alpha",
+                        "By article (reference number)" = "article")),
+          table_out("tbl_refs")),
         bslib::nav_panel("Seed articles", shiny::uiOutput("seed_note"), table_out("tbl_seeds")),
         bslib::nav_panel("How it works", shiny::markdown(app_help_text())))
     )
@@ -151,9 +155,21 @@ ancestree_app <- function() {
 
     show_refs <- shiny::reactive({
       r <- result(); shiny::req(r)
+      ord <- input$ref_order %||% "cited"
+      if (ord == "article") {
+        d <- references_by_article(r)
+        if (!nrow(d)) return(data.frame(note = "No reference order available"))
+        d$authors <- sub(";.*$", " et al.", d$authors)
+        d <- d[, c("seed_no", "ref_in_article", "authors", "year", "title", "journal", "doi", "note")]
+        names(d) <- c("Article", "Ref. no. in article", "Authors", "Year", "Title", "Journal", "DOI", "Note")
+        return(d)
+      }
       d <- r$references
       d$title <- ifelse(is.na(d$title), d$unstructured, d$title)
-      d[, c("ref_no", "n_citing_seeds", "first_author", "year", "title", "journal", "doi", "is_seed")]
+      if (ord == "alpha") d <- d[order(is.na(d$first_author), tolower(d$first_author), d$year), ]
+      d <- d[, c("ref_no", "n_citing_seeds", "first_author", "year", "title", "journal", "doi", "is_seed")]
+      names(d) <- c("#", "Cited by", "First author", "Year", "Title", "Journal", "DOI", "Already in list")
+      d
     })
     show_seeds <- shiny::reactive({
       r <- result(); shiny::req(r)
@@ -163,9 +179,16 @@ ancestree_app <- function() {
 
     if (has_dt) {
       opts <- list(pageLength = 25, scrollX = TRUE, dom = "frtip")
-      output$tbl_refs <- DT::renderDT(DT::datatable(show_refs(), rownames = FALSE, filter = "top",
-        options = opts, colnames = c("#", "Cited by", "First author", "Year", "Title",
-                                     "Journal", "DOI", "Already in list")))
+      output$tbl_refs <- DT::renderDT({
+        d <- show_refs()
+        tb <- DT::datatable(d, rownames = FALSE, filter = "top",
+                            options = c(opts, list(ordering = TRUE)))
+        if ("Note" %in% names(d))
+          tb <- DT::formatStyle(tb, "Note", target = "row",
+            backgroundColor = DT::styleEqual("NOT IN ANY DATABASE - check the article's PDF", "#FDE7E7"),
+            fontWeight = DT::styleEqual("NOT IN ANY DATABASE - check the article's PDF", "bold"))
+        tb
+      })
       output$tbl_seeds <- DT::renderDT(DT::formatStyle(
         DT::datatable(show_seeds(), rownames = FALSE, options = opts),
         c("status", "coverage"), color = DT::styleEqual(c("matched", "complete"),

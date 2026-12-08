@@ -17,7 +17,9 @@ export_excel <- function(x, path) {
   links <- x$links
   links$seed_title <- seeds$matched_title[match(links$seed_no, seeds$seed_no)]
   links$ref_title <- ifelse(is.na(refs$title), refs$unstructured, refs$title)[match(links$ref_no, refs$ref_no)]
-  writexl::write_xlsx(list(References = refs, `Seed articles` = seeds, Links = links),
+  by_art <- references_by_article(x)
+  writexl::write_xlsx(list(References = refs, `By article (ref order)` = by_art,
+                           `Seed articles` = seeds, Links = links),
                       path = path)
   invisible(path)
 }

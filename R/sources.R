@@ -24,9 +24,21 @@ src_crossref <- function(doi, mailto) {
   refs <- cr$reference %||% list()
   n <- as.integer(cr$`reference-count` %||% NA)
   gap <- key_gaps(vapply(refs, function(r) as_chr1(r$key), character(1)))
-  list(recs = records_from_crossref(refs),
+  recs <- records_from_crossref(refs)
+  # position in the article: the publisher's number if the keys are numbered,
+  # otherwise the order of the deposited list
+  num <- if (!is.na(gap$max)) key_numbers(vapply(refs, function(r) as_chr1(r$key), character(1)))
+         else seq_along(refs)
+  list(recs = recs, pos = num[attr(recs, "pos")],
        expected = if (all(is.na(c(n, gap$max)))) NA_integer_ else max(n, gap$max, na.rm = TRUE),
        missing = gap$missing)
+}
+
+key_numbers <- function(keys) {
+  m <- regmatches(keys, regexec("(?i)(?:^|[^a-z])(?:bib|ref|cr|cit|r|b|c)0*([0-9]+)$", keys, perl = TRUE))
+  num <- suppressWarnings(as.integer(vapply(m, function(x) if (length(x) == 2) x[2] else NA_character_, "")))
+  if (!anyNA(num) && length(num) && min(num) == 0) num <- num + 1L
+  num
 }
 
 # Publishers usually number their reference keys ("..._bib12", "CR12",
@@ -36,10 +48,8 @@ key_gaps <- function(keys) {
   none <- list(max = NA_integer_, missing = integer())
   keys <- keys[!is.na(keys)]
   if (length(keys) < 3) return(none)
-  m <- regmatches(keys, regexec("(?i)(?:^|[^a-z])(?:bib|ref|cr|cit|r|b|c)0*([0-9]+)$", keys, perl = TRUE))
-  num <- suppressWarnings(as.integer(vapply(m, function(x) if (length(x) == 2) x[2] else NA_character_, "")))
+  num <- key_numbers(keys)
   if (anyNA(num) || anyDuplicated(num)) return(none)
-  if (min(num) == 0) num <- num + 1L
   miss <- setdiff(seq_len(max(num)), num)
   # only trust plausible numbering (a few gaps, not a different scheme)
   if (length(miss) > max(3, 0.2 * length(num))) return(none)
@@ -72,7 +82,8 @@ src_europepmc <- function(doi, pmid, mailto) {
     page <- page + 1
   }
   if (is.na(total)) return(NULL)
-  list(recs = records_from_europepmc(recs), expected = total)
+  out <- records_from_europepmc(recs)
+  list(recs = out, pos = attr(out, "pos"), expected = total)
 }
 
 records_from_europepmc <- function(refs) {
@@ -93,8 +104,10 @@ records_from_europepmc <- function(refs) {
                unstructured = NA_character_, source = "Europe PMC",
                stringsAsFactors = FALSE)
   })
-  rows <- rows[!vapply(rows, is.null, logical(1))]
-  if (!length(rows)) empty_refs() else do.call(rbind, rows)
+  keep <- !vapply(rows, is.null, logical(1))
+  out <- if (!any(keep)) empty_refs() else do.call(rbind, rows[keep])
+  attr(out, "pos") <- seq_along(refs)[keep]
+  out
 }
 
 # "Smith J, Doe AB, Lee C." -> c("Smith, J", "Doe, AB", "Lee, C")

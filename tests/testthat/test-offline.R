@@ -99,3 +99,18 @@ test_that("gaps in publisher reference numbering are detected", {
   expect_true(is.na(ancestree:::key_gaps(c("e_1_2_8_2_1", "e_1_2_8_3_1", "e_1_2_8_4_1"))$max))
   expect_true(is.na(ancestree:::key_gaps(paste0("bib", c(1, 50, 99)))$max))
 })
+
+test_that("references are listed in article order with missing numbers flagged", {
+  refs <- ancestree:::empty_refs()[rep(NA_integer_, 3), ]
+  refs$ref_no <- 1:3; refs$title <- c("C title", "A title", "B title")
+  refs$authors <- c("Zed, A", "Ann, B", "Moe, C"); refs$source <- "Crossref"
+  x <- structure(list(references = refs,
+    seeds = data.frame(seed_no = 1L, matched_title = "S", missing_ref_numbers = "2"),
+    links = data.frame(seed_no = 1L, ref_no = c(1L, 2L, 3L, 3L),
+                       source = c("Crossref", "Crossref", "OpenAlex", "Crossref"),
+                       position = c(3L, 1L, NA, 4L))), class = "ancestree")
+  b <- references_by_article(x)
+  expect_equal(b$ref_in_article, 1:4)
+  expect_equal(b$title[c(1, 3, 4)], c("A title", "C title", "B title"))
+  expect_match(b$note[2], "NOT IN ANY DATABASE")
+})

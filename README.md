@@ -65,6 +65,11 @@ Check `res$seeds$coverage`: `complete`, `possibly incomplete (x of ~y)`, or
 `no reference list in databases - add from PDF` (some publishers do not deposit
 reference lists anywhere; add those few by hand).
 
+By-article view: `references_by_article(res)` lists each article's references in the
+order they are numbered in that article, with numbers missing from every database
+flagged ("NOT IN ANY DATABASE - check the article's PDF"). The Excel file has this as
+the sheet *By article (ref order)*.
+
 ## Web app
 
 Use it online, no installation needed: **https://aminvahdati.shinyapps.io/ancestree/**

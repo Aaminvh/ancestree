@@ -60,8 +60,10 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
 
   refs <- empty_refs()
   link_seed <- integer(); link_key <- character(); link_src <- character()
-  add_link <- function(s, k, src) {
+  link_pos <- integer()
+  add_link <- function(s, k, src, pos = NA_integer_) {
     link_seed <<- c(link_seed, s); link_key <<- c(link_key, k); link_src <<- c(link_src, src)
+    link_pos <<- c(link_pos, as.integer(pos))
   }
   counts <- matrix(NA_integer_, nrow(seeds), length(all_sources),
                    dimnames = list(NULL, all_sources))
@@ -116,6 +118,7 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
                       error = function(e) NULL)
       if (is.null(got)) next
       recs <- got$recs
+      pos <- got$pos %||% rep(NA_integer_, nrow(recs))
       counts[i, src] <- nrow(recs)
       upd_expected(i, got$expected); upd_expected(i, nrow(recs))
       if (length(got$missing)) gaps[i] <- paste(got$missing, collapse = ", ")
@@ -139,13 +142,13 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
         } else {
           refs[g, ] <- fill_missing(refs[g, ], rec)
         }
-        add_link(s_no, refs$key[g], source_label[[src]])
+        add_link(s_no, refs$key[g], source_label[[src]], pos[j])
         seed_keys <- c(seed_keys, refs$key[g])
       }
     }
   }
   links <- data.frame(seed_no = link_seed, key = link_key, source = link_src,
-                      stringsAsFactors = FALSE)
+                      position = link_pos, stringsAsFactors = FALSE)
 
   # ---- 3. Optional DOI lookup for citation-only references ---------------------
   if (resolve_unstructured) {
@@ -229,6 +232,7 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
   seeds$n_references <- as.integer(table(factor(per_seed$seed_no, levels = seeds$seed_no)))
   for (s in all_sources) seeds[[paste0("n_refs_", s)]] <- counts[, s]
   seeds$expected_refs <- expected
+  seeds$missing_ref_numbers <- gaps
   seeds$coverage <- ifelse(
     !ok, "not searched (article not identified)",
     ifelse(is.na(expected) | expected == 0,
@@ -240,7 +244,7 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
                   sprintf("possibly incomplete (%d of ~%d)", seeds$n_references, expected)))))
 
   links$ref_no <- refs$ref_no[match(links$key, refs$key)]
-  links <- links[!is.na(links$ref_no), c("seed_no", "ref_no", "source")]
+  links <- links[!is.na(links$ref_no), c("seed_no", "ref_no", "source", "position")]
   links <- links[order(links$seed_no, links$ref_no), ]
 
   rownames(refs) <- rownames(links) <- rownames(seeds) <- NULL
@@ -346,6 +350,8 @@ records_from_crossref <- function(refs) {
       type = if (!is.null(r$`journal-title`)) "article" else if (!is.null(r$`volume-title`)) "book" else NA_character_,
       unstructured = unstr, source = "Crossref", stringsAsFactors = FALSE)
   })
-  rows <- rows[!vapply(rows, is.null, logical(1))]
-  if (!length(rows)) empty_refs() else do.call(rbind, rows)
+  keep <- !vapply(rows, is.null, logical(1))
+  out <- if (!any(keep)) empty_refs() else do.call(rbind, rows[keep])
+  attr(out, "pos") <- seq_along(refs)[keep]
+  out
 }
