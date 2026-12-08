@@ -3,3 +3,6 @@
 .RData
 *.Rproj
 rsconnect/
+
+.Renviron
+deploy/.Renviron
