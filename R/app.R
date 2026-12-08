@@ -50,6 +50,16 @@ ancestree_app <- function() {
                     "Articles that cite my articles (forward)" = "forward",
                     "Both" = "both"),
         selected = "backward"),
+      shiny::conditionalPanel(
+        "input.direction != 'backward'",
+        shiny::fileInput("scholar_files", "Optional: Google Scholar 'Cited by' results",
+                         multiple = TRUE, accept = c(".csv", ".ris", ".txt"),
+                         placeholder = "CSV / RIS from Publish or Perish"),
+        shiny::helpText("Export each article's Google Scholar 'Cited by' list with the free program ",
+                        shiny::a("Publish or Perish", href = "https://harzing.com/resources/publish-or-perish",
+                                 target = "_blank"),
+                        " (Save Results as CSV or RIS). Start each file name with the article's number ",
+                        "(its line in your list), e.g. '2 cited by.csv'.")),
       shiny::textInput("mailto", "Your e-mail (optional, faster API access)",
                        value = getOption("ancestree.mailto", "")),
       bslib::accordion(open = FALSE, bslib::accordion_panel(
@@ -141,6 +151,15 @@ ancestree_app <- function() {
         shiny::showNotification("Please run at most 500 articles at a time.", type = "warning")
         return()
       }
+      scholar <- NULL
+      if (!is.null(input$scholar_files) && (input$direction %||% "backward") != "backward") {
+        scholar <- tryCatch(read_scholar(input$scholar_files$datapath, name = input$scholar_files$name),
+          error = function(e) { shiny::showNotification(conditionMessage(e), type = "error"); NULL })
+        if (!is.null(scholar) && anyNA(scholar$seed_no) && nrow(seeds) > 1)
+          shiny::showNotification(paste("Some Google Scholar file names do not start with an article number;",
+            "their records are matched to the database results but cannot be linked to a specific article."),
+            type = "warning", duration = 15)
+      }
       res <- shiny::withProgress(message = "Searching", value = 0, {
         last <- 0
         tryCatch(snowball(
@@ -149,6 +168,7 @@ ancestree_app <- function() {
           sources = if (length(input$sources)) input$sources else all_sources,
           forward_sources = c("openalex", "europepmc", if (isTRUE(input$s2_forward)) "semanticscholar"),
           max_per_article = max(100, min(10000, input$max_cit %||% 2000, na.rm = TRUE)),
+          scholar = scholar,
           resolve_unstructured = input$resolve_unstructured, min_score = input$min_score, drop_seeds = input$drop_seeds,
           progress = function(v, d) { shiny::incProgress(v - last, detail = d); last <<- v }),
           error = function(e) {
@@ -182,7 +202,8 @@ ancestree_app <- function() {
       shiny::tagList(
         shiny::div(class = "alert alert-info py-2 my-2",
           paste0("Newer articles that cite your articles, from OpenAlex and Europe PMC",
-                 if (isTRUE(input$s2_forward)) " and Semantic Scholar", ". ",
+                 if (isTRUE(input$s2_forward)) ", Semantic Scholar",
+                 if (any(grepl("Google Scholar", r$citations$source))) " and your Google Scholar file(s)", ". ",
                  "'Cites' = how many of your articles each one cites; those citing several are usually the most relevant.")),
         if (any(lim)) shiny::div(class = "alert alert-warning py-2 my-2",
           shiny::strong("Some articles have more citing articles than the limit: "),
@@ -192,8 +213,8 @@ ancestree_app <- function() {
     show_cits <- shiny::reactive({
       r <- result(); shiny::req(r, r$citations)
       d <- r$citations
-      d <- d[, c("cit_no", "n_cited_seeds", "first_author", "year", "title", "journal", "doi", "is_seed")]
-      names(d) <- c("#", "Cites", "First author", "Year", "Title", "Journal", "DOI", "Already in list")
+      d <- d[, c("cit_no", "n_cited_seeds", "first_author", "year", "title", "journal", "doi", "source", "is_seed")]
+      names(d) <- c("#", "Cites", "First author", "Year", "Title", "Journal", "DOI", "Found in", "Already in list")
       d
     })
     n_missing <- function(r) {
@@ -329,7 +350,11 @@ Choose *Articles that cite my articles* or *Both*. Citing articles come from
 are merged and de-duplicated, and *Cites* shows how many of your articles each one
 cites. Very highly cited articles are limited to the newest 2,000 citing articles
 (change under *Advanced options*); the *citing_coverage* column says when this happened.
-Google Scholar cannot be searched automatically (it has no API and does not allow it).
+Google Scholar cannot be searched automatically (it has no API and does not allow it), but
+you can add its results: run each article's *Cited by* search in the free program
+**Publish or Perish**, save the results as CSV or RIS, start the file name with the
+article's number (e.g. `2 cited by.csv`) and upload the files. They are merged with the
+database results; *Found in* shows Google Scholar for records found only there.
 
 ### Importing into EndNote
 *File › Import › File*, choose the `.ris` file with import option

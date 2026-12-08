@@ -191,3 +191,38 @@ test_that("RIS export combines backward and forward records", {
   xl <- tempfile(fileext = ".xlsx"); export_excel(x, xl)
   expect_true(all(c("Citing articles", "Citation links", "Column guide") %in% readxl::excel_sheets(xl)))
 })
+
+test_that("Publish or Perish exports (CSV and RIS) are read", {
+  d <- tempfile(); dir.create(d)
+  csv <- file.path(d, "2 cited by.csv")
+  writeLines(c('Cites,Authors,Title,Year,Source,Publisher,ArticleURL,DOI,Type,StartPage,EndPage',
+               '12,"J Smith, A Brown",A long study of oral health outcomes in adults across Europe and …,2021,BMC Oral Health,Springer,,10.1186/abc,,10,20',
+               '0,"K Lee",Some thesis,2023,,,,,,,'), csv)
+  ris <- file.path(d, "notes.ris")
+  writeLines(c("TY  - JOUR", "AU  - Smith, John", "TI  - Another paper", "PY  - 2022",
+               "T2  - J Dent", "DO  - 10.1000/xyz", "ER  - ", "",
+               "TY  - BOOK", "AU  - Jane Doe", "TI  - A book", "PY  - 2020", "ER  - "), ris)
+  s <- read_scholar(c(csv, ris))
+  expect_equal(nrow(s), 4)
+  expect_equal(s$seed_no, c(2L, 2L, NA, NA))
+  expect_equal(s$authors[1], "Smith, J; Brown, A")
+  expect_false(grepl("\u2026", s$title[1]))
+  expect_equal(s$doi[c(1, 3)], c("10.1186/abc", "10.1000/xyz"))
+  expect_equal(s$pages[1], "10-20")
+  expect_equal(s$first_author[4], "Doe, Jane")
+  expect_equal(s$type[3:4], c("article", "book"))
+  expect_true(all(s$source == "Google Scholar"))
+  expect_error(read_scholar(file.path(d, "x.xlsx")), "CSV or RIS")
+})
+
+test_that("truncated Google Scholar titles merge with the database record", {
+  pool <- ancestree:::empty_refs()
+  pool[1, "key"] <- "W1"; pool$title[1] <- "A long study of oral health outcomes in adults across Europe and Asia"
+  pool$year[1] <- 2021L
+  g <- ancestree:::empty_refs()
+  g[1, "title"] <- "A long study of oral health outcomes in adults across Europe and"; g$year[1] <- 2021L
+  g[2, "title"] <- "Something else entirely"; g$year[2] <- 2020L
+  m <- ancestree:::merge_into(g, pool, "W1")
+  expect_equal(m$keys[1], "W1")
+  expect_equal(nrow(m$pool), 2)
+})

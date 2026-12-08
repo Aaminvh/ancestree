@@ -18,6 +18,9 @@
 #' @param sources Databases to use for citing articles.
 #' @param max_per_article Maximum number of citing articles retrieved per
 #'   seed article and database.
+#' @param scholar Optional Google Scholar results: CSV / RIS files exported
+#'   from Publish or Perish, or the output of [read_scholar()]. Start each file
+#'   name with the article's number (e.g. `"2 cited by.csv"`).
 #' @return An object of class `ancestree` with `citations` (one row per
 #'   unique citing article), `citation_links` (which citing article cites
 #'   which seed) and `seeds` (with `n_citing`, `citing_total`,
@@ -31,10 +34,10 @@
 trace_citations <- function(x, mailto = getOption("ancestree.mailto"),
                             api_key = default_api_key(),
                             sources = c("openalex", "europepmc"),
-                            max_per_article = 2000, min_score = 0.8, drop_seeds = FALSE,
+                            max_per_article = 2000, scholar = NULL, min_score = 0.8, drop_seeds = FALSE,
                             progress = if (interactive()) console_progress) {
   snowball(x, direction = "forward", mailto = mailto, api_key = api_key,
-           forward_sources = sources, max_per_article = max_per_article,
+           forward_sources = sources, max_per_article = max_per_article, scholar = scholar,
            min_score = min_score, drop_seeds = drop_seeds, progress = progress)
 }
 
@@ -50,13 +53,14 @@ trace_citations <- function(x, mailto = getOption("ancestree.mailto"),
 #' @param sources Databases for the backward search.
 #' @param forward_sources Databases for the forward search.
 #' @param max_per_article Maximum citing articles per seed and database.
+#' @param scholar Optional Google Scholar results, see [trace_citations()].
 #' @return An object of class `ancestree` with `references` / `links`
 #'   (backward) and `citations` / `citation_links` (forward).
 #' @export
 snowball <- function(x, direction = c("both", "backward", "forward"),
                      mailto = getOption("ancestree.mailto"), api_key = default_api_key(),
                      sources = all_sources, forward_sources = c("openalex", "europepmc"),
-                     max_per_article = 2000, resolve_unstructured = FALSE,
+                     max_per_article = 2000, scholar = NULL, resolve_unstructured = FALSE,
                      min_score = 0.8, drop_seeds = FALSE,
                      progress = if (interactive()) console_progress) {
   direction <- match.arg(direction)
@@ -71,8 +75,9 @@ snowball <- function(x, direction = c("both", "backward", "forward"),
                      min_score, drop_seeds, sub(0.15, split_at))
   else structure(list(references = empty_refs_out(), links = empty_links_out(),
                       seeds = seeds[, setdiff(names(seeds), "work")]), class = "ancestree")
+  if (is.character(scholar)) scholar <- read_scholar(scholar)
   fw <- forward_search(seeds, mailto, api_key, forward_sources, max_per_article,
-                       sub(split_at, 1))
+                       sub(split_at, 1), scholar)
   if (drop_seeds) fw$citations <- fw$citations[!fw$citations$is_seed, , drop = FALSE]
   if (nrow(res$references)) {
     inref <- (!is.na(fw$citations$openalex_id) & fw$citations$openalex_id %in% res$references$openalex_id) |
@@ -89,13 +94,14 @@ snowball <- function(x, direction = c("both", "backward", "forward"),
 
 # ---- forward search ----------------------------------------------------------
 
-forward_search <- function(seeds, mailto, api_key, sources, max_per_article, progress) {
+forward_search <- function(seeds, mailto, api_key, sources, max_per_article, progress,
+                           scholar = NULL) {
   sources <- match.arg(sources, c("openalex", "europepmc", "semanticscholar"), several.ok = TRUE)
   ok <- which(seeds$status == "matched")
   cits <- empty_refs()
   l_seed <- integer(); l_key <- character(); l_src <- character()
-  totals <- matrix(NA_integer_, nrow(seeds), 3,
-                   dimnames = list(NULL, c("openalex", "europepmc", "semanticscholar")))
+  totals <- matrix(NA_integer_, nrow(seeds), 4,
+                   dimnames = list(NULL, c("openalex", "europepmc", "semanticscholar", "scholar")))
   n_steps <- max(1, length(ok) * length(sources)); step <- 0
   label <- c(openalex = "OpenAlex", europepmc = "Europe PMC", semanticscholar = "Semantic Scholar")
 
@@ -128,6 +134,21 @@ forward_search <- function(seeds, mailto, api_key, sources, max_per_article, pro
       l_src <- c(l_src, rep(label[[src]], length(keys)))
     }
   }
+  # Google Scholar results exported from Publish or Perish
+  if (!is.null(scholar) && nrow(scholar)) {
+    notify(progress, 0.85, "Adding Google Scholar results")
+    if (length(ok) == 1) scholar$seed_no[is.na(scholar$seed_no)] <- seeds$seed_no[ok]
+    scholar$seed_no[!scholar$seed_no %in% seeds$seed_no[ok]] <- NA_integer_
+    for (sn in unique(scholar$seed_no)) {
+      g <- scholar[scholar$seed_no %in% sn, names(empty_refs()), drop = FALSE]
+      sk <- if (is.na(sn)) cits$key else cits$key[cits$key %in% l_key[l_seed %in% sn]]
+      m <- merge_into(g, cits, sk)
+      cits <- m$pool
+      if (!is.na(sn)) totals[match(sn, seeds$seed_no), "scholar"] <- nrow(g)
+      l_seed <- c(l_seed, rep(sn, nrow(g))); l_key <- c(l_key, m$keys)
+      l_src <- c(l_src, rep("Google Scholar", nrow(g)))
+    }
+  }
   links <- data.frame(seed_no = l_seed, key = l_key, source = l_src, stringsAsFactors = FALSE)
 
   # records from Europe PMC / Semantic Scholar: complete them from OpenAlex
@@ -152,8 +173,11 @@ forward_search <- function(seeds, mailto, api_key, sources, max_per_article, pro
 
   # counts and flags
   notify(progress, 0.95, "Combining citing articles")
-  cnt <- tapply(links$seed_no, links$key, function(v) length(unique(v)))
-  who <- tapply(links$seed_no, links$key, function(v) paste(sort(unique(v)), collapse = "; "))
+  cnt <- tapply(links$seed_no, links$key, function(v) length(unique(stats::na.omit(v))))
+  who <- tapply(links$seed_no, links$key, function(v) {
+    v <- sort(unique(stats::na.omit(v)))
+    if (length(v)) paste(v, collapse = "; ") else "unknown (Google Scholar file without article number)"
+  })
   srcs <- tapply(links$source, links$key, function(v) paste(unique(v), collapse = "; "))
   cits$n_cited_seeds <- as.integer(cnt[cits$key])
   cits$cited_seeds <- as.character(who[cits$key])
@@ -164,6 +188,7 @@ forward_search <- function(seeds, mailto, api_key, sources, max_per_article, pro
   cits$cit_no <- seq_len(nrow(cits))
   links$cit_no <- cits$cit_no[match(links$key, cits$key)]
   links <- links[!is.na(links$cit_no), c("seed_no", "cit_no", "source"), drop = FALSE]
+  links <- links[!(is.na(links$seed_no) & links$cit_no %in% links$cit_no[!is.na(links$seed_no)]), , drop = FALSE]
   links <- links[order(links$seed_no, links$cit_no), , drop = FALSE]
 
   per_seed <- unique(links[, c("seed_no", "cit_no")])
@@ -180,6 +205,7 @@ forward_search <- function(seeds, mailto, api_key, sources, max_per_article, pro
                           n_citing_openalex = totals[, "openalex"],
                           n_citing_europepmc = totals[, "europepmc"],
                           n_citing_semanticscholar = totals[, "semanticscholar"],
+                          n_citing_scholar = totals[, "scholar"],
                           citing_coverage = cov, stringsAsFactors = FALSE)
   rownames(cits) <- rownames(links) <- NULL
   list(citations = cits[, cit_columns()], links = links, seed_cols = seed_cols)
@@ -203,6 +229,8 @@ merge_into <- function(recs, pool, seed_keys) {
       if (length(cand)) {
         nt <- norm_text(r$title)
         e <- cand[nt_pool[cand] == nt]
+        if (!length(e) && nchar(nt) >= 30)     # Google Scholar shortens long titles
+          e <- cand[startsWith(nt_pool[cand], nt)]
         if (length(e)) k <- e[1] else {
           cand <- cand[abs(nchar(nt_pool[cand]) - nchar(nt)) <= 0.3 * nchar(nt)]
           if (length(cand)) {

@@ -1,6 +1,6 @@
 # ancestree 🌳
 
-**Backward citation searching ("ancestry searching" / snowballing) for systematic, scoping and mapping reviews.**
+**Backward and forward citation searching ("ancestry searching" / snowballing) for systematic, scoping and mapping reviews.**
 
 Give *ancestree* a list of articles — DOIs, titles, author + title, or full
 citations copied from a reference list — and it will:
@@ -69,6 +69,23 @@ By-article view: `references_by_article(res)` lists each article's references in
 order they are numbered in that article, with numbers missing from every database
 flagged ("NOT IN ANY DATABASE - check the article's PDF"). The Excel file has this as
 the sheet *By article (ref order)*.
+
+### Forward citation search (articles citing yours)
+
+```r
+res <- snowball(x, direction = "both")          # references + citing articles
+res <- trace_citations(x, max_per_article = 2000)  # citing articles only
+res$citations                                   # one row per citing article
+```
+
+Citing articles come from OpenAlex and Europe PMC (add `"semanticscholar"` to
+`forward_sources` for preprints). Google Scholar cannot be queried automatically,
+but you can add its *Cited by* results: export them with the free program
+[Publish or Perish](https://harzing.com/resources/publish-or-perish) as CSV or RIS,
+start each file name with the article's number (e.g. `2 cited by.csv`) and pass
+the files with `scholar = c("1 cited by.csv", "2 cited by.csv")`. They are merged
+with the database results; records found only in Google Scholar have
+`source == "Google Scholar"`.
 
 ## Web app
 
