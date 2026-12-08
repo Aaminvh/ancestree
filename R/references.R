@@ -60,8 +60,9 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
 
   refs <- empty_refs()
   link_seed <- integer(); link_key <- character(); link_src <- character()
-  link_pos <- integer()
-  add_link <- function(s, k, src, pos = NA_integer_) {
+  link_pos <- integer(); link_cit <- character()
+  add_link <- function(s, k, src, pos = NA_integer_, cit = NA_character_) {
+    link_cit <<- c(link_cit, as.character(cit))
     link_seed <<- c(link_seed, s); link_key <<- c(link_key, k); link_src <<- c(link_src, src)
     link_pos <<- c(link_pos, as.integer(pos))
   }
@@ -142,13 +143,16 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
         } else {
           refs[g, ] <- fill_missing(refs[g, ], rec)
         }
-        add_link(s_no, refs$key[g], source_label[[src]], pos[j])
+        # the citation as printed, so that e.g. several chapters of one book
+        # (same DOI) can still be shown under their own numbers
+        cit <- if (!is.na(rec$unstructured)) rec$unstructured else rec$title
+        add_link(s_no, refs$key[g], source_label[[src]], pos[j], cit)
         seed_keys <- c(seed_keys, refs$key[g])
       }
     }
   }
   links <- data.frame(seed_no = link_seed, key = link_key, source = link_src,
-                      position = link_pos, stringsAsFactors = FALSE)
+                      position = link_pos, citation = link_cit, stringsAsFactors = FALSE)
 
   # ---- 3. Optional DOI lookup for citation-only references ---------------------
   if (resolve_unstructured) {
@@ -202,7 +206,7 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
     dead[g] <- TRUE
   }
   refs <- refs[!dead, , drop = FALSE]
-  links <- links[!duplicated(links[, c("seed_no", "key", "source")]), , drop = FALSE]
+  links <- links[!duplicated(links[, c("seed_no", "key", "source", "position")]), , drop = FALSE]
   refs <- refs[!duplicated(refs$key), , drop = FALSE]
 
   # Keep references whose metadata could not be retrieved as placeholder rows
@@ -244,7 +248,7 @@ trace_references <- function(x, mailto = getOption("ancestree.mailto"),
                   sprintf("possibly incomplete (%d of ~%d)", seeds$n_references, expected)))))
 
   links$ref_no <- refs$ref_no[match(links$key, refs$key)]
-  links <- links[!is.na(links$ref_no), c("seed_no", "ref_no", "source", "position")]
+  links <- links[!is.na(links$ref_no), c("seed_no", "ref_no", "source", "position", "citation")]
   links <- links[order(links$seed_no, links$ref_no), ]
 
   rownames(refs) <- rownames(links) <- rownames(seeds) <- NULL

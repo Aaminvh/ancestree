@@ -114,3 +114,22 @@ test_that("references are listed in article order with missing numbers flagged",
   expect_equal(b$title[c(1, 3, 4)], c("A title", "C title", "B title"))
   expect_match(b$note[2], "NOT IN ANY DATABASE")
 })
+
+test_that("chapters of one book keep their numbers and other versions are noted", {
+  refs <- ancestree:::empty_refs()[rep(NA_integer_, 3), ]
+  refs$ref_no <- 1:3
+  refs$title <- c("Handbook of Missing Data Methodology", "A note on the required sample size of dose-finding methods",
+                  "A note on the required sample size of dose-finding methods")
+  refs$source <- c("Crossref", "Crossref", "OpenAlex")
+  x <- structure(list(references = refs,
+    seeds = data.frame(seed_no = 1L, matched_title = "S", missing_ref_numbers = NA),
+    links = data.frame(seed_no = 1L, ref_no = c(1L, 1L, 2L, 3L), source = c("Crossref", "Crossref", "Crossref", "OpenAlex"),
+                       position = c(1L, 3L, 2L, NA),
+                       citation = c("Carlin. Chapter 12 of Handbook", "Fitzmaurice. Chapter 7 of Handbook", NA, NA))),
+    class = "ancestree")
+  b <- references_by_article(x)
+  expect_equal(b$ref_in_article[1:3], 1:3)
+  expect_equal(b$title[3], "Fitzmaurice. Chapter 7 of Handbook")
+  expect_match(b$note[3], "same record")
+  expect_match(b$note[4], "another version of ref. 2")
+})
