@@ -196,7 +196,8 @@ ancestree_app <- function() {
       r <- result(); if (is.null(r) || is.null(r$citations)) "–" else format(nrow(r$citations), big.mark = ",")
     })
     output$vb_cit_multi <- shiny::renderText({
-      r <- result(); if (is.null(r) || is.null(r$citations)) return("")
+      r <- result(); if (is.null(r)) return("")
+      if (is.null(r$citations)) return("Not searched - choose 'Articles that cite my articles' or 'Both' under Search for")
       sprintf("%d cite 2 or more of your articles", sum(r$citations$n_cited_seeds >= 2, na.rm = TRUE))
     })
     output$cit_note <- shiny::renderUI({
